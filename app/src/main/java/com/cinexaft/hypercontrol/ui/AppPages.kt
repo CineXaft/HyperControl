@@ -1,6 +1,6 @@
 package com.cinexaft.hypercontrol.ui
 
-import android.content.Intent; import com.android.settingslib.miuisettings.preference.Preference; import com.cinexaft.hypercontrol.R; import com.cinexaft.hypercontrol.base.Entry.Keys; import com.cinexaft.hypercontrol.base.Entry.Targets.WECHAT; import com.cinexaft.hypercontrol.base.Entry.Targets.XMS
+import android.content.Intent; import com.android.settingslib.miuisettings.preference.Preference; import com.cinexaft.hypercontrol.R; import com.cinexaft.hypercontrol.base.Entry.Keys; import com.cinexaft.hypercontrol.base.Entry.Targets.SETTINGS; import com.cinexaft.hypercontrol.base.Entry.Targets.WECHAT; import com.cinexaft.hypercontrol.base.Entry.Targets.XMS
 import com.cinexaft.hypercontrol.base.NativeScreen.Page; import com.cinexaft.hypercontrol.base.NativeScreen.Pages; import com.cinexaft.hypercontrol.base.PageBridge.Strings
 
 /** Preference content builders, kept together because each is a thin route target. */
@@ -62,5 +62,9 @@ object AppPages {
     @JvmStatic fun xms(page: Page) {
         page.group(Strings.appLabel(page.context, XMS))
             .feature(13, R.string.hc_xms_auth, R.string.hc_xms_auth_desc)
+    }
+    @JvmStatic fun settings(page: Page) {
+        page.group(Strings.appLabel(page.context, SETTINGS))
+            .feature(23, R.string.hc_settings_simplified_color, R.string.hc_empty_summary)
     }
 }

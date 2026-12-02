@@ -163,6 +163,7 @@ class NativeScreen : SettingsPreferenceFragment() {
         }
         private val routes = arrayOf(
             Route(FRAMEWORK, AppPages::core, R.string.hc_framework),
+            Route(SETTINGS, AppPages::settings),
             Route(SYSTEM_UI, AppPages::systemUi),
             Route(POWER, AppPages::power),
             Route(HTML, AppPages::html),

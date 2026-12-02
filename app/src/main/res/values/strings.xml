@@ -89,4 +89,6 @@
     <string name="hc_read_failed">Unable to read the current value.</string>
     <string name="hc_busy">Another operation is already in progress.</string>
     <string name="hc_call_failed">Could not call the restart service.</string>
+    <string name="hc_settings_simplified_color">DisableSimplifiedColorMode</string>
+    <string name="hc_empty_summary"> </string>
 </resources>

@@ -2,7 +2,7 @@ package com.cinexaft.hypercontrol.base;
 
 import android.app.Application; import android.content.ContentResolver; import android.content.Context; import android.provider.Settings; import android.text.TextUtils;
 import android.util.Log; import com.cinexaft.hypercontrol.base.SettingsHook.Reflect; import com.cinexaft.hypercontrol.hook.systemframework.core.Engine; import com.cinexaft.hypercontrol.hook.systemframework.SafeVolume; import com.cinexaft.hypercontrol.hook.systemframework.PasskeyHooks; import com.cinexaft.hypercontrol.hook.systemframework.FlagSecure;
-import com.cinexaft.hypercontrol.hook.downloads.DownloadHooks; import com.cinexaft.hypercontrol.hook.html.HtmlHooks; import com.cinexaft.hypercontrol.hook.power.PowerHooks; import com.cinexaft.hypercontrol.hook.systemui.SystemUiHooks; import com.cinexaft.hypercontrol.hook.xms.XmsAuth; import com.cinexaft.hypercontrol.hook.wechat.WechatHooks;
+import com.cinexaft.hypercontrol.hook.downloads.DownloadHooks; import com.cinexaft.hypercontrol.hook.html.HtmlHooks; import com.cinexaft.hypercontrol.hook.power.PowerHooks; import com.cinexaft.hypercontrol.hook.systemui.SystemUiHooks; import com.cinexaft.hypercontrol.hook.settings.SettingsHooks; import com.cinexaft.hypercontrol.hook.xms.XmsAuth; import com.cinexaft.hypercontrol.hook.wechat.WechatHooks;
 import io.github.libxposed.api.XposedInterface; import io.github.libxposed.api.XposedModule; import io.github.libxposed.api.XposedModuleInterface;
 import java.io.File; import java.lang.reflect.Method; import static com.cinexaft.hypercontrol.base.Entry.Targets.*;
 
@@ -36,8 +36,12 @@ public final class Entry extends XposedModule {
         module = this;
         String pkg = param.getPackageName();
         ClassLoader loader = param.getDefaultClassLoader();
-        if (!SETTINGS.equals(pkg)) attempt(Hooks.TAG, "App hooks: " + pkg, () -> AppHooks.install(pkg, loader));
-        else if (!installed) installed = attempt(Hooks.TAG, "Settings hook initialization failed", () -> SettingsHook.install(loader));
+        if (SETTINGS.equals(pkg)) {
+            if (!installed) installed = attempt(Hooks.TAG, "Settings hook initialization failed", () -> SettingsHook.install(loader));
+            attempt(Hooks.TAG, "App hooks: " + pkg, () -> AppHooks.install(pkg, loader));
+        } else {
+            attempt(Hooks.TAG, "App hooks: " + pkg, () -> AppHooks.install(pkg, loader));
+        }
     }
     @Override
     public void onPackageReady(XposedModuleInterface.PackageReadyParam param) {
@@ -78,6 +82,7 @@ public final class Entry extends XposedModule {
             featuresAttempted = true;
             attempt(Hooks.TAG, "App feature installation: " + pkg, () -> {
                 switch (pkg) {
+                    case SETTINGS -> SettingsHooks.install(loader);
                     case SYSTEM_UI -> SystemUiHooks.install(loader);
                     case POWER -> PowerHooks.install(loader);
                     case HTML -> HtmlHooks.install(loader);
@@ -145,12 +150,14 @@ public final class Entry extends XposedModule {
             "hide_wifi_activity", "hide_wifi_standard", "hide_mobile_type_on_wifi", null, // 8–11
             "swap_mobile_wifi", "xms_auth_unlock", null, null, null, // 12–16
             "wechat_pad", "wechat_auto_select_original", null, // 17–19
-            "wechat_disable_typing_status", "wechat_hide_sns_ads", "lockscreen_clock_no_collapse" // 20–22
+            "wechat_disable_typing_status", "wechat_hide_sns_ads", "lockscreen_clock_no_collapse", // 20–22
+            "settings_disable_simplified_colormode" // 23
         };
         private static volatile boolean[] flags;
         private static volatile String mobileText;
         public static void bind(Context context, String pkg) {
             int[] features = switch (pkg) {
+                case SETTINGS -> new int[]{23};
                 case SYSTEM_UI -> new int[]{0, 7, 8, 9, 10, 12, 22};
                 case POWER -> new int[]{3, 4};
                 case HTML -> new int[]{5};
@@ -208,7 +215,7 @@ public final class Entry extends XposedModule {
         public static final String WECHAT = "com.tencent.mm";
         static boolean isAppPage(String target) {
             return target != null && switch (target) {
-                case SYSTEM_UI, POWER, HTML, DOWNLOADS, XMS, WECHAT -> true;
+                case SETTINGS, SYSTEM_UI, POWER, HTML, DOWNLOADS, XMS, WECHAT -> true;
                 default -> false;
             };
         }

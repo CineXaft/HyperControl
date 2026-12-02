@@ -89,4 +89,6 @@
     <string name="hc_read_failed">无法读取当前值。</string>
     <string name="hc_busy">已有其他操作正在进行。</string>
     <string name="hc_call_failed">无法调用重启服务。</string>
+    <string name="hc_settings_simplified_color">禁止简化色彩风格设置</string>
+    <string name="hc_empty_summary"> </string>
 </resources>
