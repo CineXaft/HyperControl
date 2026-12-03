@@ -63,6 +63,12 @@ object AppPages {
         page.group(Strings.appLabel(page.context, XMS))
             .feature(13, R.string.hc_xms_auth, R.string.hc_xms_auth_desc)
     }
+    @JvmStatic fun securityCenter(page: Page) {
+        page.group(R.string.hc_purify)
+            .feature(24, R.string.hc_sc_clipboard, R.string.hc_empty_summary)
+            .feature(25, R.string.hc_sc_countdown, R.string.hc_sc_countdown_desc)
+            .feature(26, R.string.hc_sc_battery, R.string.hc_empty_summary)
+    }
     @JvmStatic fun settings(page: Page) {
         page.group(Strings.appLabel(page.context, SETTINGS))
             .feature(23, R.string.hc_settings_simplified_color, R.string.hc_empty_summary)

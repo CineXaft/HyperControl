@@ -165,6 +165,7 @@ class NativeScreen : SettingsPreferenceFragment() {
             Route(FRAMEWORK, AppPages::core, R.string.hc_framework),
             Route(SETTINGS, AppPages::settings),
             Route(SYSTEM_UI, AppPages::systemUi),
+            Route(SECURITY_CENTER, AppPages::securityCenter),
             Route(POWER, AppPages::power),
             Route(HTML, AppPages::html),
             Route(DOWNLOADS, AppPages::downloads),
