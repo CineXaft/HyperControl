@@ -6,6 +6,6 @@ object HtmlHooks {
     @JvmStatic
     fun install(loader: ClassLoader) {
         Bindings.hook(loader, "com.android.settings.cloud.JobTask", "updateCloudAllData",
-            Void.TYPE, Bindings.override(5, null))
+            Void.TYPE, Bindings.override(3, null))
     }
 }

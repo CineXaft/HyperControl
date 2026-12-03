@@ -93,7 +93,5 @@
     <string name="hc_empty_summary"> </string>
     <string name="hc_purify">Purify</string>
     <string name="hc_sc_clipboard">Simplify clipboard access notice</string>
-    <string name="hc_sc_countdown">Skip warning countdown</string>
-    <string name="hc_sc_countdown_desc">Confirm risky actions without waiting for the countdown</string>
     <string name="hc_sc_battery">Show more battery information</string>
 </resources>

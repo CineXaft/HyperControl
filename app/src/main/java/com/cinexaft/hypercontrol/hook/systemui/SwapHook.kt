@@ -10,7 +10,7 @@ import io.github.libxposed.api.XposedInterface
 class SwapHook : XposedInterface.Hooker {
     override fun intercept(chain: XposedInterface.Chain): Any? {
         val result = chain.proceed()
-        if (!State.enabled(12)) return result
+        if (!State.enabled(9)) return result
         val host = chain.thisObject
         if (host !is ViewGroup || !container!!.isInstance(host)) return result
         host.post {

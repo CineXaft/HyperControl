@@ -16,7 +16,7 @@ import java.util.WeakHashMap
 class MobileWifiHook : XposedInterface.Hooker, InvocationHandler {
     override fun intercept(chain: XposedInterface.Chain): Any? {
         val result = chain.proceed()
-        if (State.enabled(10)) {
+        if (State.enabled(8)) {
             try {
                 val model = chain.thisObject
                 val value = wifi?.get(model) ?: wifiSources[model]
@@ -67,7 +67,7 @@ class MobileWifiHook : XposedInterface.Hooker, InvocationHandler {
                     }
                     if (index >= 0) Reflect.attach(constructor, { chain ->
                         val result = chain.proceed()
-                        if (State.enabled(10)) {
+                        if (State.enabled(8)) {
                             val interactor = chain.getArg(index) as Any
                             val source = findField(interactor.javaClass, "wifiAvailable")
                                 .apply { isAccessible = true }.get(interactor)

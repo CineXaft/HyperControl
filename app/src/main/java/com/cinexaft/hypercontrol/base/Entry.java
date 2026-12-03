@@ -71,11 +71,11 @@ public final class Entry extends XposedModule {
                     Object result = chain.proceed();
                     if (chain.getArg(0) instanceof Context context && pkg.equals(context.getPackageName())) {
                         State.bind(context, pkg);
-                        if (SECURITY_CENTER.equals(pkg) && State.enabled(24)) {
+                        if (SECURITY_CENTER.equals(pkg) && State.enabled(17)) {
                             Object owner = chain.getThisObject();
                             SecurityCenterHooks.installClipboard(context, owner instanceof Application app ? app.getClassLoader() : context.getClassLoader());
                         }
-                        if (XMS.equals(pkg) && State.enabled(13)) {
+                        if (XMS.equals(pkg) && State.enabled(10)) {
                             Object host = chain.getThisObject();
                             XmsAuth.install(host instanceof Application app ? app.getClassLoader() : context.getClassLoader());
                         }
@@ -149,29 +149,32 @@ public final class Entry extends XposedModule {
     public static final class State {
         public static final String MOBILE_TEXT = "hypercontrol_mobile_type_text";
         // Stable feature slots; null entries must not be removed or renumbered.
-        private static final String[] KEYS = {
-            "hide_media_island", null, null, "power_dont_kill", "power_disable_cloud", // 0–4
-            "html_disable_cloud", "downloads_remove_xl", "hide_mobile_activity", // 5–7
-            "hide_wifi_activity", "hide_wifi_standard", "hide_mobile_type_on_wifi", null, // 8–11
-            "swap_mobile_wifi", "xms_auth_unlock", null, null, null, // 12–16
-            "wechat_pad", "wechat_auto_select_original", null, // 17–19
-            "wechat_disable_typing_status", "wechat_hide_sns_ads", "lockscreen_clock_no_collapse", // 20–22
-            "settings_disable_simplified_colormode", // 23
-            "securitycenter_clipboard_toast", "securitycenter_skip_countdown", // 24-25
-            "securitycenter_more_battery_info" // 26
+                private static final String[] KEYS = {
+            "hide_media_island",                                        // 0
+            "power_dont_kill", "power_disable_cloud",                   // 1-2
+            "html_disable_cloud", "downloads_remove_xl",                // 3-4
+            "hide_mobile_activity", "hide_wifi_activity",               // 5-6
+            "hide_wifi_standard", "hide_mobile_type_on_wifi",           // 7-8
+            "swap_mobile_wifi", "xms_auth_unlock",                      // 9-10
+            "wechat_pad", "wechat_auto_select_original",                // 11-12
+            "wechat_disable_typing_status", "wechat_hide_sns_ads",      // 13-14
+            "lockscreen_clock_no_collapse",                             // 15
+            "settings_disable_simplified_colormode",                    // 16
+            "securitycenter_clipboard_toast",                           // 17
+            "securitycenter_more_battery_info"                          // 18
         };
         private static volatile boolean[] flags;
         private static volatile String mobileText;
         public static void bind(Context context, String pkg) {
             int[] features = switch (pkg) {
-                case SETTINGS -> new int[]{23};
-                case SECURITY_CENTER -> new int[]{24, 25, 26};
-                case SYSTEM_UI -> new int[]{0, 7, 8, 9, 10, 12, 22};
-                case POWER -> new int[]{3, 4};
-                case HTML -> new int[]{5};
-                case DOWNLOADS -> new int[]{6};
-                case XMS -> new int[]{13};
-                case WECHAT -> new int[]{17, 18, 20, 21};
+                case SETTINGS -> new int[]{16};
+                case SECURITY_CENTER -> new int[]{17, 18};
+                case SYSTEM_UI -> new int[]{0, 5, 6, 7, 8, 9, 15};
+                case POWER -> new int[]{1, 2};
+                case HTML -> new int[]{3};
+                case DOWNLOADS -> new int[]{4};
+                case XMS -> new int[]{10};
+                case WECHAT -> new int[]{11, 12, 13, 14};
                 default -> null;
             };
             if (features == null) return;
@@ -204,7 +207,7 @@ public final class Entry extends XposedModule {
         public static String setting(String name) { return "hypercontrol_".concat(name); }
         public static int signalMask() {
             boolean[] current = flags;
-            return current == null ? 0 : (current[7] ? 1 : 0) | (current[8] ? 2 : 0) | (current[9] ? 4 : 0);
+            return current == null ? 0 : (current[5] ? 1 : 0) | (current[6] ? 2 : 0) | (current[7] ? 4 : 0);
         }
     }
     public static final class Keys {

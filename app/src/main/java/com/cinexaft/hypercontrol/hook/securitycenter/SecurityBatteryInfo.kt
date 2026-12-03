@@ -21,7 +21,7 @@ import java.util.Locale
 /** Battery protection page: keeps the native info rows, fills their values and adds capacity rows. */
 object SecurityBatteryInfo {
     private const val TAG = "HyperControl.SecurityCenter"
-    private const val FEATURE = 26
+    private const val FEATURE = 18
     private const val FRAGMENT = "com.miui.powercenter.nightcharge.ChargeProtectFragment"
     private const val CATEGORY = "preference_key_category_battery_info"
     private const val DESIGN = "reference_battery_design_capacity"

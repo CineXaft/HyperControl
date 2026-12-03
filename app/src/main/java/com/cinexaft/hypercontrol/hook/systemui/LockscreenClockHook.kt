@@ -55,7 +55,7 @@ object LockscreenClockHook {
         )
         check(Hooks.install(notificationAnimation) { chain ->
             notificationActive = chain.getArg(0) == true
-            if (State.enabled(22) && notificationActive) withExpandedClock(chain, hideState)
+            if (State.enabled(15) && notificationActive) withExpandedClock(chain, hideState)
             else chain.proceed()
         }) { "Classic clock notification animation hook could not be installed" }
 
@@ -66,7 +66,7 @@ object LockscreenClockHook {
             val fromAod = chain.getArg(0) == false
             val hasNotification = chain.getArg(1) == true
             if (fromAod) notificationActive = hasNotification
-            if (State.enabled(22) && fromAod && hasNotification) {
+            if (State.enabled(15) && fromAod && hasNotification) {
                 withExpandedClock(chain, hideState)
             } else {
                 chain.proceed()
@@ -85,7 +85,7 @@ object LockscreenClockHook {
         if (clockBottom != null) {
             Hooks.install(clockBottom) { chain ->
                 val result = chain.proceed()
-                if (result !is Int || !State.enabled(22) || !notificationActive) result
+                if (result !is Int || !State.enabled(15) || !notificationActive) result
                 else expandedClockBottom(chain.thisObject, result)
             }
         }
@@ -160,7 +160,7 @@ object LockscreenClockHook {
         val largeClockFlow = flowOf.invoke(null, large)
         check(Hooks.install(method) { chain ->
             val selectedSize = chain.getArg(0) as? Enum<*>
-            if (State.enabled(22) && selectedSize?.name == "DYNAMIC") largeClockFlow
+            if (State.enabled(15) && selectedSize?.name == "DYNAMIC") largeClockFlow
             else chain.proceed()
         }) { "Dynamic clock size selector hook could not be installed" }
     }

@@ -27,7 +27,7 @@ object WechatTyping {
                 Log.w(TAG, "typing-status return type mismatch; skipping hook: $method")
                 return
             }
-            Reflect.hook(method) { chain -> if (State.enabled(20)) null else chain.proceed() }
+            Reflect.hook(method) { chain -> if (State.enabled(13)) null else chain.proceed() }
             hooked = method
             Log.i(TAG, "typing-status suppressed: $method")
         } catch (error: Throwable) { Log.w(TAG, "typing-status setup failed", error) }

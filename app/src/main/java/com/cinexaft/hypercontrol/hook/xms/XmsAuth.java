@@ -21,7 +21,7 @@ public final class XmsAuth {
                     Method failure = find(session, loader, 1);
                     if (success == null || failure == null) continue;
                     if (!Hooks.install(failure, chain -> {
-                        if (!State.enabled(13)) return chain.proceed();
+                        if (!State.enabled(10)) return chain.proceed();
                         Object error = chain.getArg(0);
                         if (error == null || error instanceof Bundle || error instanceof CharSequence) {
                             return chain.proceed();

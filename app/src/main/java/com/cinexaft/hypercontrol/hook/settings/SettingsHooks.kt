@@ -17,7 +17,7 @@ object SettingsHooks {
             Entry.module.hook(method)
                 .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                 .intercept { chain ->
-                    val enabled = Entry.State.enabled(23)
+                    val enabled = Entry.State.enabled(16)
                     Log.d(TAG, "isSupportSimplifiedColormode hook called, feature enabled=$enabled")
                     if (enabled) {
                         Log.i(TAG, "Returning false (simplified colormode disabled)")

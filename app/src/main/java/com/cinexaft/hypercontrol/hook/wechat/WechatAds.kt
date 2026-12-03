@@ -29,7 +29,7 @@ object WechatAds {
                             hidden.remove(result)?.let { previous ->
                                 if (result.visibility == View.GONE) result.visibility = previous
                             }
-                            if (!State.enabled(21)) return@hook result
+                            if (!State.enabled(14)) return@hook result
                             val info = findSnsInfo(chain.args)
                             if (info != null && isAd(info)) {
                                 hidden[result] = result.visibility

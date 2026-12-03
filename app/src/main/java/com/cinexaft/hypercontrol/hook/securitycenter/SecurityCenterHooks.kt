@@ -1,8 +1,6 @@
 package com.cinexaft.hypercontrol.hook.securitycenter
 
-import android.app.Activity
 import android.content.Context
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -14,20 +12,16 @@ import org.luckypray.dexkit.query.FindMethod
 import org.luckypray.dexkit.query.matchers.MethodMatcher
 import java.lang.reflect.Field
 
-/** Security Center purification features: clipboard notice, warning countdown, battery information. */
+/** Security Center purification features: clipboard notice, battery information. */
 object SecurityCenterHooks {
     private const val TAG = "HyperControl.SecurityCenter"
-    private const val CLIPBOARD = 24
-    private const val COUNTDOWN = 25
-    private const val INTERCEPT = "com.miui.permcenter.privacymanager.model.InterceptBaseActivity"
-    private const val EXCLUDED_PERMISSION = "miui_close_optimization"
+    private const val CLIPBOARD = 17
     private const val TOAST_LOG_MARKER = "showToastInternal  for "
     private const val TOAST_TEXT_RES = "overlay_read_clip_toast"
     private const val CLIPBOARD_TYPE = 1
 
     @JvmStatic
     fun install(loader: ClassLoader) {
-        installFeature("warning countdown") { installCountdown(loader) }
         installFeature("battery information") { SecurityBatteryInfo.install(loader) }
     }
 
@@ -36,29 +30,6 @@ object SecurityCenterHooks {
             block()
         } catch (error: Throwable) {
             Log.w(TAG, "$name hook initialization failed", error)
-        }
-    }
-
-    // Skip countdown: the intercept pages read their step count and allow flag from the Bundle given
-    // to InterceptBaseActivity.onCreate, so rewriting it before the host stores it is enough.
-    private fun installCountdown(loader: ClassLoader) {
-        val onCreate = Hooks.bySignature(loader, INTERCEPT, "onCreate", arrayOf<Class<*>>(Bundle::class.java), Void.TYPE)
-        if (onCreate == null) {
-            Log.w(TAG, "InterceptBaseActivity.onCreate not found; countdown skipped")
-            return
-        }
-        Hooks.install(onCreate) { chain ->
-            val permission = (chain.thisObject as? Activity)?.intent?.getStringExtra("permName")
-            if (State.enabled(COUNTDOWN) && permission != EXCLUDED_PERMISSION) {
-                val args = chain.args.toTypedArray()
-                val bundle = (args.getOrNull(0) as? Bundle) ?: Bundle()
-                bundle.putInt("KET_STEP_COUNT", 0)
-                bundle.putBoolean("KEY_ALLOW_ENABLE", true)
-                args[0] = bundle
-                chain.proceed(args)
-            } else {
-                chain.proceed()
-            }
         }
     }
 

@@ -93,7 +93,5 @@
     <string name="hc_empty_summary"> </string>
     <string name="hc_purify">净化</string>
     <string name="hc_sc_clipboard">简化剪贴板读取提示</string>
-    <string name="hc_sc_countdown">跳过警告倒计时</string>
-    <string name="hc_sc_countdown_desc">确认风险操作无需等待倒计时</string>
     <string name="hc_sc_battery">显示更多电池信息</string>
 </resources>

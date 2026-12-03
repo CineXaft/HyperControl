@@ -30,7 +30,7 @@ object WechatOriginalImage {
             if (method.returnType != Void.TYPE) return
             hookOnce(module, method) { chain ->
                 val args = chain.args.toTypedArray()
-                if (State.enabled(18) && args.size == 8
+                if (State.enabled(12) && args.size == 8
                     && (args[7] == null || args[7] is Intent)) {
                     val intent = (args[7] as? Intent)?.let(::Intent) ?: Intent()
                     args[7] = intent.putExtra("send_raw_img", true)
@@ -56,7 +56,7 @@ object WechatOriginalImage {
     ) {
         try {
             hookOnce(module, Activity::class.java.getDeclaredMethod(name, *parameters)) { chain ->
-                if (State.enabled(18) && chain.thisObject is Activity) {
+                if (State.enabled(12) && chain.thisObject is Activity) {
                     val intent = chain.getArg(0) as? Intent
                     if (intent != null && intent.component?.className in galleryClasses) {
                         intent.putExtra("send_raw_img", true)

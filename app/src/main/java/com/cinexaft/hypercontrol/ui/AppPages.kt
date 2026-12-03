@@ -20,21 +20,21 @@ object AppPages {
     @JvmStatic fun systemUi(page: Page) {
         page.group(R.string.hc_ui1)
             .feature(0, R.string.hc_ui6, R.string.hc_ui17)
-            .feature(7, R.string.hc_ui7, R.string.hc_ui18)
-            .feature(8, R.string.hc_ui8, R.string.hc_ui19)
-            .feature(9, R.string.hc_ui9, R.string.hc_ui20)
-            .feature(10, R.string.hc_ui10, R.string.hc_ui21)
-            .feature(12, R.string.hc_ui11, R.string.hc_ui22)
+            .feature(5, R.string.hc_ui7, R.string.hc_ui18)
+            .feature(6, R.string.hc_ui8, R.string.hc_ui19)
+            .feature(7, R.string.hc_ui9, R.string.hc_ui20)
+            .feature(8, R.string.hc_ui10, R.string.hc_ui21)
+            .feature(9, R.string.hc_ui11, R.string.hc_ui22)
             .add(MobileTextPreference(page.context))
         page.group(R.string.hc_lockscreen)
-            .feature(22, R.string.hc_ui12, R.string.hc_ui23)
+            .feature(15, R.string.hc_ui12, R.string.hc_ui23)
     }
     @JvmStatic fun wechat(page: Page) {
         page.group(Strings.appLabel(page.context, WECHAT))
-            .feature(17, R.string.hc_wechat_pad, R.string.hc_wechat_pad_desc)
-            .feature(18, R.string.hc_wechat_select_original, R.string.hc_wechat_select_original_desc)
-            .feature(20, R.string.hc_wechat_no_typing, R.string.hc_wechat_no_typing_desc)
-            .feature(21, R.string.hc_wechat_hide_sns_ads, R.string.hc_wechat_hide_sns_ads_desc)
+            .feature(11, R.string.hc_wechat_pad, R.string.hc_wechat_pad_desc)
+            .feature(12, R.string.hc_wechat_select_original, R.string.hc_wechat_select_original_desc)
+            .feature(13, R.string.hc_wechat_no_typing, R.string.hc_wechat_no_typing_desc)
+            .feature(14, R.string.hc_wechat_hide_sns_ads, R.string.hc_wechat_hide_sns_ads_desc)
     }
     @JvmStatic fun other(page: Page) {
         page.group(null)
@@ -50,27 +50,26 @@ object AppPages {
     }
     @JvmStatic fun power(page: Page) {
         page.group(R.string.hc_ui3)
-            .feature(3, R.string.hc_ui13, R.string.hc_ui24)
-            .feature(4, R.string.hc_ui14, R.string.hc_ui25)
+            .feature(1, R.string.hc_ui13, R.string.hc_ui24)
+            .feature(2, R.string.hc_ui14, R.string.hc_ui25)
     }
     @JvmStatic fun html(page: Page) {
-        page.group(R.string.hc_ui4).feature(5, R.string.hc_ui15, R.string.hc_ui26)
+        page.group(R.string.hc_ui4).feature(3, R.string.hc_ui15, R.string.hc_ui26)
     }
     @JvmStatic fun downloads(page: Page) {
-        page.group(R.string.hc_ui5).feature(6, R.string.hc_ui16, R.string.hc_ui27)
+        page.group(R.string.hc_ui5).feature(4, R.string.hc_ui16, R.string.hc_ui27)
     }
     @JvmStatic fun xms(page: Page) {
         page.group(Strings.appLabel(page.context, XMS))
-            .feature(13, R.string.hc_xms_auth, R.string.hc_xms_auth_desc)
+            .feature(10, R.string.hc_xms_auth, R.string.hc_xms_auth_desc)
     }
     @JvmStatic fun securityCenter(page: Page) {
         page.group(R.string.hc_purify)
-            .feature(24, R.string.hc_sc_clipboard, R.string.hc_empty_summary)
-            .feature(25, R.string.hc_sc_countdown, R.string.hc_sc_countdown_desc)
-            .feature(26, R.string.hc_sc_battery, R.string.hc_empty_summary)
+            .feature(17, R.string.hc_sc_clipboard, R.string.hc_empty_summary)
+            .feature(18, R.string.hc_sc_battery, R.string.hc_empty_summary)
     }
     @JvmStatic fun settings(page: Page) {
         page.group(Strings.appLabel(page.context, SETTINGS))
-            .feature(23, R.string.hc_settings_simplified_color, R.string.hc_empty_summary)
+            .feature(16, R.string.hc_settings_simplified_color, R.string.hc_empty_summary)
     }
 }

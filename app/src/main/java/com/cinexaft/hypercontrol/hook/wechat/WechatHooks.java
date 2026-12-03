@@ -30,7 +30,7 @@ public final class WechatHooks {
             Context context = wechatContext();
             State.bind(context, Targets.WECHAT);
             ClassLoader loader = param.getClassLoader();
-            if (State.enabled(17)) {
+            if (State.enabled(11)) {
                 try {
                     Entry.loadDexKitLibrary();
                     try (DexKitBridge dex = DexKitBridge.create(param.getApplicationInfo().sourceDir)) {
@@ -64,15 +64,15 @@ public final class WechatHooks {
     }
 
     private static void installFeatures(ClassLoader loader) {
-        if (State.enabled(18)) {
+        if (State.enabled(12)) {
             attempt("Original-image setup failed", () -> WechatOriginalImage.install(loader));
         }
-        if (!State.enabled(20) && !State.enabled(21)) return;
+        if (!State.enabled(13) && !State.enabled(14)) return;
         try {
             Entry.loadDexKitLibrary();
             try (DexKitBridge dex = DexKitBridge.create(loader, false)) {
-                if (State.enabled(20)) attempt("Typing setup failed", () -> WechatTyping.install(dex, loader));
-                if (State.enabled(21)) attempt("Ad-filter setup failed", () -> WechatAds.install(dex, loader));
+                if (State.enabled(13)) attempt("Typing setup failed", () -> WechatTyping.install(dex, loader));
+                if (State.enabled(14)) attempt("Ad-filter setup failed", () -> WechatAds.install(dex, loader));
             }
         } catch (Throwable error) {
             Log.e(TAG, "WeChat DexKit hooks initialization failed", error);
