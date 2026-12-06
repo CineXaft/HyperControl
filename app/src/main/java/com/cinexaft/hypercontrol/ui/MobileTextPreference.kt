@@ -14,19 +14,21 @@ class MobileTextPreference(context: Context) : EditTextPreference(context),
         setDialogTitle(title)
         setPositiveButtonText(Strings.get(context, R.string.hc_save))
         setNegativeButtonText(Strings.get(context, R.string.hc_cancel))
-        var text: String? = null
+        refresh()
+        setOnPreferenceChangeListener(this)
+        setOnBindEditTextListener(this)
+    }
+    fun refresh() {
         try {
-            text = Settings.Global.getString(context.contentResolver, MOBILE_TEXT)
+            val value = Settings.Global.getString(context.contentResolver, MOBILE_TEXT).orEmpty()
+            setText(value)
+            isEnabled = true
+            updateSummary(value)
         } catch (error: Throwable) {
             error.printStackTrace()
             isEnabled = false
+            summary = Strings.get(context, R.string.hc_read_failed)
         }
-        if (text == null) text = ""
-        setText(text)
-        if (isEnabled) updateSummary(text)
-        else summary = Strings.get(context, R.string.hc_read_failed)
-        setOnPreferenceChangeListener(this)
-        setOnBindEditTextListener(this)
     }
     private fun updateSummary(textValue: String) {
         var text = textValue

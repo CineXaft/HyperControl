@@ -17,6 +17,10 @@ object AppPages {
             R.string.hc_cpd4, R.string.hc_cpd5, R.string.hc_cpd6, R.string.hc_cpd7, R.string.hc_cpd8, R.string.hc_cpd9)
         for (i in titles.indices) page.option(Keys.key(i), titles[i], summaries[i])
     }
+    @JvmStatic fun settings(page: Page) {
+        page.group(null)
+            .feature(25, R.string.hc_settings_simplified_color, R.string.hc_empty_summary)
+    }
     @JvmStatic fun systemUi(page: Page) {
         page.group(R.string.hc_ui1)
             .feature(0, R.string.hc_ui6, R.string.hc_ui17)
@@ -26,8 +30,10 @@ object AppPages {
             .feature(10, R.string.hc_ui10, R.string.hc_ui21)
             .feature(12, R.string.hc_ui11, R.string.hc_ui22)
             .add(MobileTextPreference(page.context))
-        page.group(R.string.hc_lockscreen)
-            .feature(22, R.string.hc_ui12, R.string.hc_ui23)
+        page.group(R.string.hc_control_center)
+            .feature(28, R.string.hc_control_center_shape, R.string.hc_control_center_shape_desc)
+        page.group(R.string.hc_windowing)
+            .feature(24, R.string.hc_ui28, R.string.hc_ui29)
     }
     @JvmStatic fun wechat(page: Page) {
         page.group(Strings.appLabel(page.context, WECHAT))
@@ -40,6 +46,7 @@ object AppPages {
         page.group(null)
         Pages.link(page, Pages.EXTENDED)
         Pages.link(page, Pages.ADS)
+        Pages.link(page, Pages.DEBUG)
         val google = "com.google.android.gms"
         page.add(Preference(page.context).apply {
             title = Strings.appLabel(page.context, google)
@@ -58,6 +65,13 @@ object AppPages {
     }
     @JvmStatic fun downloads(page: Page) {
         page.group(R.string.hc_ui5).feature(6, R.string.hc_ui16, R.string.hc_ui27)
+    }
+    @JvmStatic fun security(page: Page) {
+        page.group(R.string.hc_sidebar)
+            .feature(23, R.string.hc_sidebar_no_recommend, R.string.hc_sidebar_no_recommend_desc)
+        page.group(R.string.hc_purify)
+            .feature(26, R.string.hc_sc_clipboard, R.string.hc_empty_summary)
+            .feature(27, R.string.hc_sc_battery, R.string.hc_empty_summary)
     }
     @JvmStatic fun xms(page: Page) {
         page.group(Strings.appLabel(page.context, XMS))

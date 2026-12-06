@@ -1,6 +1,7 @@
 package com.cinexaft.hypercontrol.hook.systemframework.core;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 
 public final class Shared {
     @SuppressWarnings("unchecked")
@@ -10,6 +11,7 @@ public final class Shared {
 
     private static boolean policyOriginal;
     private static boolean policySaved;
+    private static boolean policyDeoptimized;
     private static boolean capable(Object obj, Object obj2) {
         ThreadLocal<Boolean> previous = Engine.origin;
         Boolean saved = previous.get();
@@ -36,6 +38,9 @@ public final class Shared {
             if (classLoader != null) {
                 Class<?> clsLoadClass = classLoader.loadClass("com.android.server.pm.ReconcilePackageUtils");
                 Field field = R.findField(clsLoadClass, "ALLOW_NON_PRELOADS_SYSTEM_SHAREDUIDS");
+                if (field.getType() != boolean.class || !Modifier.isStatic(field.getModifiers())) {
+                    throw new IllegalStateException("unexpected shared UID policy field: " + field);
+                }
                 boolean z = field.getBoolean(null);
                 if (!policySaved) {
                     policyOriginal = z;
@@ -55,9 +60,19 @@ public final class Shared {
                     if (field.getBoolean(null) != z2) {
                         throw new IllegalStateException("shared UID policy write did not stick");
                     }
-                    Engine.deopt("com.android.server.pm.ReconcilePackageUtils", "reconcilePackages");
+                    policyDeoptimized = false;
                 }
-                Audit.note("POLICY ALLOW_NON_PRELOADS_SYSTEM_SHAREDUIDS=" + z2);
+                if (!policyDeoptimized) {
+                    boolean reconcile = Engine.deopt("com.android.server.pm.ReconcilePackageUtils", "reconcilePackages");
+                    boolean canJoin = Engine.deopt("com.android.server.pm.PackageManagerServiceUtils", "canJoinSharedUserId");
+                    policyDeoptimized = reconcile && canJoin;
+                    if (!policyDeoptimized) Audit.note("POLICY caller deoptimization incomplete; reboot required");
+                }
+                // A reflected static final field can still have other compiled/inlined readers.
+                // Never present this best-effort update as a guarantee or undo an installed package.
+                Audit.note("POLICY ALLOW_NON_PRELOADS_SYSTEM_SHAREDUIDS=" + z2
+                        + "; original=" + policyOriginal + "; deoptimized=" + policyDeoptimized
+                        + "; reboot requirement retained for static compiled policy");
             }
         } catch (Throwable th) {
             Audit.error("shared UID policy", th);

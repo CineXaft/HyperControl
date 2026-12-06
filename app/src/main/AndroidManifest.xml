@@ -3,6 +3,7 @@
     <queries>
         <package android:name="com.android.providers.downloads"/>
         <package android:name="com.miui.powerkeeper"/>
+        <package android:name="com.miui.securitycenter"/>
         <package android:name="com.tencent.mm"/>
         <package android:name="com.xiaomi.xmsf"/>
         <package android:name="com.android.htmlviewer"/>

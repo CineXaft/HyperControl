@@ -1,13 +1,13 @@
 package com.cinexaft.hypercontrol.hook.systemframework.core;
 
 import android.content.Context; import android.database.ContentObserver; import android.net.Uri; import android.os.Handler; import android.os.Looper; import android.provider.Settings;
-import com.cinexaft.hypercontrol.base.Entry.Keys; import com.cinexaft.hypercontrol.base.Entry.State; import io.github.libxposed.api.XposedInterface;
+import com.cinexaft.hypercontrol.base.Entry.Keys; import com.cinexaft.hypercontrol.base.Entry.State; import com.cinexaft.hypercontrol.hook.systemframework.SafeVolume; import io.github.libxposed.api.XposedInterface;
 
 /** Loads the core settings at boot and keeps their snapshot up to date. */
 public final class Config extends ContentObserver {
     private static final int FEATURE_COUNT = 10;
     private static final String PREFIX = "hypercontrol_system_framework_n_";
-    public static Context context;
+    public static volatile Context context;
     private static Config observer;
     private static volatile long flags;
     private static volatile boolean ready;
@@ -30,6 +30,8 @@ public final class Config extends ContentObserver {
     private static void refresh() {
         Context systemContext = context;
         if (systemContext == null) return;
+        // Reuse this process-wide observer; the audio hook also reads once during initialization.
+        SafeVolume.refresh(systemContext);
         var resolver = systemContext.getContentResolver();
         long updated = 0L;
         for (int feature = 0; feature < FEATURE_COUNT; feature++) {
@@ -37,6 +39,7 @@ public final class Config extends ContentObserver {
                 updated |= 1L << feature;
             }
         }
+        if (ready && flags == updated) return;
         flags = updated;
         ready = true;
         Shared.policy();
@@ -47,8 +50,8 @@ public final class Config extends ContentObserver {
     }
     @Override
     public void onChange(boolean selfChange, Uri uri) {
-        String key = uri == null ? null : uri.getLastPathSegment();
-        if (key != null && !key.startsWith(PREFIX)) return;
+        String key = uri == null || Settings.Global.CONTENT_URI.equals(uri) ? null : uri.getLastPathSegment();
+        if (key != null && !key.startsWith(PREFIX) && !SafeVolume.KEY.equals(key)) return;
         try {
             refresh();
         } catch (Throwable error) {

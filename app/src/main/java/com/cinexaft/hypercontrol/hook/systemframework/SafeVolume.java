@@ -1,98 +1,137 @@
 package com.cinexaft.hypercontrol.hook.systemframework;
 
-import com.cinexaft.hypercontrol.base.Entry; import com.cinexaft.hypercontrol.base.Entry.State; import com.cinexaft.hypercontrol.base.SettingsHook.Reflect; import com.cinexaft.hypercontrol.hook.systemframework.core.R; import android.content.Context; import android.provider.Settings;
-import android.util.Log; import io.github.libxposed.api.XposedInterface; import java.lang.reflect.Constructor; import java.lang.reflect.Executable; import java.lang.reflect.Method; import java.lang.reflect.Modifier;
+import android.content.Context;
+import android.provider.Settings;
+import android.util.Log;
+import com.cinexaft.hypercontrol.base.Entry;
+import com.cinexaft.hypercontrol.base.Entry.State;
+import com.cinexaft.hypercontrol.base.SettingsHook.Reflect;
+import com.cinexaft.hypercontrol.hook.systemframework.core.R;
+import io.github.libxposed.api.XposedInterface;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Executable;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.HashSet;
+import java.util.Set;
 
-/* JADX INFO: loaded from: classes.dex */
+/** Changes threshold reads, never the initialized thresholds or the user's stream volume. */
 public final class SafeVolume implements XposedInterface.Hooker {
-    private static final String KEY = State.setting("system_framework_safe_volume");
+    public static final String KEY = State.setting("system_framework_safe_volume");
+    private static final String TAG = "HyperControl.Volume";
+    private static final Set<Method> attached = new HashSet<>();
     private static volatile boolean bound;
     private static volatile boolean enabled;
     private static int hits;
     private static boolean installed;
-    private final int kind;
-    public SafeVolume(int i) {
-        this.kind = i;
+    private final boolean initialization;
+
+    private SafeVolume(boolean initialization) {
+        this.initialization = initialization;
     }
-    private static void bind(Object obj) {
-        if (bound) {
-            return;
-        }
+
+    private static void bind(Object helper) {
+        if (bound) return;
         try {
-            Context context = (Context) R.get(obj, "mContext");
-            if (context == null) {
-                throw new IllegalStateException("SoundDoseHelper.mContext is null");
-            }
-            boolean z = Settings.Global.getInt(context.getContentResolver(), KEY, 0) == 1;
-            enabled = z;
+            Context context = (Context) R.get(helper, "mContext");
+            if (context == null) throw new IllegalStateException("SoundDoseHelper.mContext is null");
+            refresh(context);
+        } catch (Throwable error) {
+            Log.e(TAG, "CONFIG unavailable; keeping original thresholds", error);
+        }
+    }
+
+    /** Called by the existing framework Config observer, including its initial boot read. */
+    public static synchronized void refresh(Context context) {
+        try {
+            boolean updated = Settings.Global.getInt(context.getContentResolver(), KEY, 0) == 1;
+            boolean changed = !bound || enabled != updated;
+            enabled = updated;
             bound = true;
-            Log.i("HyperControl.Volume", "CONFIG enabled=" + z + "; read before audio threshold initialization");
-        } catch (Throwable th) {
-            Log.e("HyperControl.Volume", "CONFIG failed; keeping original threshold", th);
+            if (changed) Log.i(TAG, "CONFIG enabled=" + updated
+                    + "; subsequent threshold reads updated; native thresholds and user volume unchanged");
+        } catch (Throwable error) {
+            // Audio safety must not remain bypassed when the preference cannot be read.
+            enabled = false;
+            bound = false;
+            Log.e(TAG, "CONFIG failed; using original thresholds", error);
         }
     }
-    private static void deopt(Executable executable) {
+
+    private static void deopt(Executable target) {
         try {
-            if (Entry.module.deoptimize(executable)) {
-                return;
+            if (!Entry.module.deoptimize(target)) {
+                Log.w(TAG, "WARN deoptimization returned false: " + target);
             }
-            Log.w("HyperControl.Volume", "WARN deoptimization returned false: ".concat(executable.toString()));
-        } catch (Throwable th) {
-            Log.w("HyperControl.Volume", "caller deoptimization failed", th);
+        } catch (Throwable error) {
+            Log.w(TAG, "Caller deoptimization failed: " + target, error);
         }
     }
+
     private static synchronized void hit() {
-        int i = hits + 1;
-        hits = i;
-        if (((i - 1) & i) == 0) {
-            Log.i("HyperControl.Volume", "HIT updateSafeMediaVolumeIndex(int) -> 0x7fffffff #" + i);
+        int count = ++hits;
+        if (((count - 1) & count) == 0) {
+            Log.i(TAG, "HIT safeMediaVolumeIndex(int) -> 0x7fffffff #" + count);
         }
     }
-    private static void hook(Method method, int i) {
+
+    private static void hook(Method method, boolean initialization) {
+        if (attached.contains(method)) return;
         method.setAccessible(true);
-        Reflect.hook(method, new SafeVolume(i));
-        Log.i("HyperControl.Volume", "HOOK ".concat(method.toString()));
+        Reflect.hook(method, new SafeVolume(initialization));
+        attached.add(method);
+        Log.i(TAG, "HOOK " + method);
     }
-    public static synchronized void install(ClassLoader classLoader) {
-        if (installed) {
-            return;
-        }
+
+    public static synchronized void install(ClassLoader loader) {
+        if (installed) return;
         try {
-            Class<?> clsLoadClass = classLoader.loadClass("com.android.server.audio.SoundDoseHelperStubImpl");
-            Class<?> cls = Integer.TYPE;
-            Method declaredMethod = clsLoadClass.getDeclaredMethod("updateSafeMediaVolumeIndex", cls);
-            if (declaredMethod.getReturnType() == cls && !Modifier.isStatic(declaredMethod.getModifiers())) {
-                Class<?> clsLoadClass2 = classLoader.loadClass("com.android.server.audio.SoundDoseHelper");
-                Method declaredMethod2 = clsLoadClass2.getDeclaredMethod("initSafeVolumes", new Class[0]);
-                if (declaredMethod2.getReturnType() == Void.TYPE) {
-                    hook(declaredMethod2, 1);
-                    hook(declaredMethod, 0);
-                    installed = true;
-                    deopt(declaredMethod);
-                    deopt(declaredMethod2);
-                    for (Constructor<?> constructor : clsLoadClass2.getDeclaredConstructors()) {
-                        deopt(constructor);
-                    }
-                    for (Method method : clsLoadClass2.getDeclaredMethods()) {
-                        if ("onConfigureSafeMedia".equals(method.getName())) {
-                            deopt(method);
-                        }
-                    }
-                    return;
+            Class<?> helper = loader.loadClass("com.android.server.audio.SoundDoseHelper");
+            Method threshold = helper.getDeclaredMethod("safeMediaVolumeIndex", int.class);
+            Method initialize = helper.getDeclaredMethod("initSafeVolumes");
+            if (threshold.getReturnType() != int.class || Modifier.isStatic(threshold.getModifiers())
+                    || initialize.getReturnType() != void.class || Modifier.isStatic(initialize.getModifiers())) {
+                throw new NoSuchMethodException("safe-volume hook signatures changed");
+            }
+            hook(initialize, true);
+            hook(threshold, false);
+            installed = true;
+            // Keep initSafeVolumes/updateSafeMediaVolumeIndex entirely native: disabling immediately
+            // exposes the current real thresholds, including any later regional/device recalculation.
+            for (Constructor<?> constructor : helper.getDeclaredConstructors()) deopt(constructor);
+            for (Method method : helper.getDeclaredMethods()) {
+                if (!Modifier.isAbstract(method.getModifiers()) && !Modifier.isNative(method.getModifiers())) {
+                    deopt(method);
                 }
             }
-            throw new NoSuchMethodException("safe-volume hook signatures changed");
-        } catch (Throwable th) {
-            Log.e("HyperControl.Volume", "INSTALL failed", th);
+            deoptAudioCallers(loader);
+        } catch (Throwable error) {
+            Log.e(TAG, "INSTALL failed; no startup-only cached-threshold fallback", error);
         }
     }
+
+    private static void deoptAudioCallers(ClassLoader loader) {
+        try {
+            for (Method method : loader.loadClass("com.android.server.audio.AudioService").getDeclaredMethods()) {
+                switch (method.getName()) {
+                    case "setStreamVolume", "onSetStreamVolume", "adjustStreamVolume",
+                            "adjustSuggestedStreamVolume", "onConfigureSafeMedia" -> deopt(method);
+                    default -> { }
+                }
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "AudioService caller deoptimization unavailable", error);
+        }
+    }
+
+    @Override
     public Object intercept(XposedInterface.Chain chain) throws Throwable {
-        if (this.kind != 0) {
-            bind(chain.getThisObject());
-        } else if (enabled) {
+        bind(chain.getThisObject());
+        Object original = chain.proceed();
+        if (!initialization && enabled && original instanceof Integer threshold && threshold >= 0) {
             hit();
             return Integer.MAX_VALUE;
         }
-        return chain.proceed();
+        return original;
     }
 }

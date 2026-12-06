@@ -67,25 +67,30 @@ public final class Engine {
         }
         deopt(target);
     }
-    private static void deopt(Executable target) {
+    private static boolean deopt(Executable target) {
         try {
-            if (!Entry.module.deoptimize(target)) Audit.note("WARN deoptimization returned false: " + target);
+            if (Entry.module.deoptimize(target)) return true;
+            Audit.note("WARN deoptimization returned false: " + target);
         } catch (Throwable error) {
             Audit.error("Deoptimization failed (hook registration unchanged): " + target, error);
         }
+        return false;
     }
-    public static void deopt(String owner, String name) {
+    public static boolean deopt(String owner, String name) {
         try {
             int matches = 0;
+            boolean successful = true;
             for (Method method : loader.loadClass(owner).getDeclaredMethods()) {
                 if (!name.equals(method.getName())) continue;
-                deopt(method);
+                successful &= deopt(method);
                 matches++;
             }
             if (matches == 0) throw new NoSuchMethodException(owner + "#" + name);
-            Audit.note("DEOPT attempted caller: " + owner + "#" + name);
+            Audit.note("DEOPT caller " + owner + "#" + name + "; successful=" + successful);
+            return successful;
         } catch (Throwable error) {
             Audit.error(owner + "#" + name, error);
+            return false;
         }
     }
     public static synchronized void install(ClassLoader classLoader) {

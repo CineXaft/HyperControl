@@ -2,9 +2,10 @@ package com.cinexaft.hypercontrol.base;
 
 import android.app.Application; import android.content.ContentResolver; import android.content.Context; import android.provider.Settings; import android.text.TextUtils;
 import android.util.Log; import com.cinexaft.hypercontrol.base.SettingsHook.Reflect; import com.cinexaft.hypercontrol.hook.systemframework.core.Engine; import com.cinexaft.hypercontrol.hook.systemframework.SafeVolume; import com.cinexaft.hypercontrol.hook.systemframework.PasskeyHooks; import com.cinexaft.hypercontrol.hook.systemframework.FlagSecure;
-import com.cinexaft.hypercontrol.hook.downloads.DownloadHooks; import com.cinexaft.hypercontrol.hook.html.HtmlHooks; import com.cinexaft.hypercontrol.hook.power.PowerHooks; import com.cinexaft.hypercontrol.hook.systemui.SystemUiHooks; import com.cinexaft.hypercontrol.hook.xms.XmsAuth; import com.cinexaft.hypercontrol.hook.wechat.WechatHooks;
+import com.cinexaft.hypercontrol.hook.security.SecurityHooks; import com.cinexaft.hypercontrol.hook.downloads.DownloadHooks; import com.cinexaft.hypercontrol.hook.html.HtmlHooks; import com.cinexaft.hypercontrol.hook.power.PowerHooks; import com.cinexaft.hypercontrol.hook.systemui.SystemUiHooks; import com.cinexaft.hypercontrol.hook.xms.XmsAuth; import com.cinexaft.hypercontrol.hook.wechat.WechatHooks;
+import com.cinexaft.hypercontrol.hook.settings.SettingsHooks; import com.cinexaft.hypercontrol.hook.securitycenter.SecurityCenterHooks;
 import io.github.libxposed.api.XposedInterface; import io.github.libxposed.api.XposedModule; import io.github.libxposed.api.XposedModuleInterface;
-import java.io.File; import java.lang.reflect.Method; import static com.cinexaft.hypercontrol.base.Entry.Targets.*;
+import java.io.File; import java.lang.reflect.Method; import java.util.Arrays; import java.util.concurrent.CopyOnWriteArraySet; import android.database.ContentObserver; import android.net.Uri; import android.os.Handler; import android.os.Looper; import static com.cinexaft.hypercontrol.base.Entry.Targets.*;
 
 public final class Entry extends XposedModule {
     public static Entry module;
@@ -36,8 +37,9 @@ public final class Entry extends XposedModule {
         module = this;
         String pkg = param.getPackageName();
         ClassLoader loader = param.getDefaultClassLoader();
-        if (!SETTINGS.equals(pkg)) attempt(Hooks.TAG, "App hooks: " + pkg, () -> AppHooks.install(pkg, loader));
-        else if (!installed) installed = attempt(Hooks.TAG, "Settings hook initialization failed", () -> SettingsHook.install(loader));
+        if (SETTINGS.equals(pkg) && !installed)
+            installed = attempt(Hooks.TAG, "Settings hook initialization failed", () -> SettingsHook.install(loader));
+        attempt(Hooks.TAG, "App hooks: " + pkg, () -> AppHooks.install(pkg, loader));
     }
     @Override
     public void onPackageReady(XposedModuleInterface.PackageReadyParam param) {
@@ -67,9 +69,15 @@ public final class Entry extends XposedModule {
                     Object result = chain.proceed();
                     if (chain.getArg(0) instanceof Context context && pkg.equals(context.getPackageName())) {
                         State.bind(context, pkg);
-                        if (XMS.equals(pkg) && State.enabled(13)) {
+                        if (XMS.equals(pkg)) {
                             Object host = chain.getThisObject();
                             XmsAuth.install(host instanceof Application app ? app.getClassLoader() : context.getClassLoader());
+                        }
+                        if (SECURITY.equals(pkg)) {
+                            Object host = chain.getThisObject();
+                            ClassLoader hostLoader = host instanceof Application app ? app.getClassLoader() : context.getClassLoader();
+                            attempt(Hooks.TAG, "Sidebar hook installation failed", () -> SecurityHooks.install(hostLoader));
+                            attempt(Hooks.TAG, "Clipboard hook installation failed", () -> SecurityCenterHooks.installClipboard(context, hostLoader));
                         }
                     }
                     return result;
@@ -78,6 +86,8 @@ public final class Entry extends XposedModule {
             featuresAttempted = true;
             attempt(Hooks.TAG, "App feature installation: " + pkg, () -> {
                 switch (pkg) {
+                    case SETTINGS -> SettingsHooks.install(loader);
+                    case SECURITY -> SecurityCenterHooks.install(loader);
                     case SYSTEM_UI -> SystemUiHooks.install(loader);
                     case POWER -> PowerHooks.install(loader);
                     case HTML -> HtmlHooks.install(loader);
@@ -145,41 +155,109 @@ public final class Entry extends XposedModule {
             "hide_wifi_activity", "hide_wifi_standard", "hide_mobile_type_on_wifi", null, // 8–11
             "swap_mobile_wifi", "xms_auth_unlock", null, null, null, // 12–16
             "wechat_pad", "wechat_auto_select_original", null, // 17–19
-            "wechat_disable_typing_status", "wechat_hide_sns_ads", "lockscreen_clock_no_collapse" // 20–22
+            "wechat_disable_typing_status", "wechat_hide_sns_ads", null, // 20–22 (22 retired)
+            "security_sidebar_no_recommend", "disable_freeform_fullscreen_drag", // 23–24
+            "settings_disable_simplified_colormode", "securitycenter_clipboard_toast", // 25–26
+            "securitycenter_more_battery_info", // 27
+            "control_center_rounded_square" // 28 — append only
         };
-        private static volatile boolean[] flags;
-        private static volatile String mobileText;
-        public static void bind(Context context, String pkg) {
+        private static final class Snapshot {
+            final boolean[] flags;
+            final String mobileText;
+            Snapshot(boolean[] flags, String mobileText) { this.flags = flags; this.mobileText = mobileText; }
+        }
+        private static volatile Snapshot snapshot = new Snapshot(new boolean[KEYS.length], null);
+        private static final CopyOnWriteArraySet<Runnable> listeners = new CopyOnWriteArraySet<>();
+        private static ContentResolver resolver;
+        private static ContentObserver observer;
+        private static Handler main;
+        private static int[] boundFeatures;
+        private static String boundPackage;
+
+        public static synchronized void bind(Context context, String pkg) {
             int[] features = switch (pkg) {
-                case SYSTEM_UI -> new int[]{0, 7, 8, 9, 10, 12, 22};
+                case SETTINGS -> new int[]{25};
+                case SYSTEM_UI -> new int[]{0, 7, 8, 9, 10, 12, 24, 28};
                 case POWER -> new int[]{3, 4};
                 case HTML -> new int[]{5};
                 case DOWNLOADS -> new int[]{6};
+                case SECURITY -> new int[]{23, 26, 27};
                 case XMS -> new int[]{13};
                 case WECHAT -> new int[]{17, 18, 20, 21};
                 default -> null;
             };
             if (features == null) return;
-            boolean[] loaded = new boolean[KEYS.length];
-            ContentResolver resolver = context.getContentResolver();
-            for (int feature : features) {
+            if (pkg.equals(boundPackage) && observer != null) { reload(); return; }
+            if (resolver != null && observer != null) {
+                try { resolver.unregisterContentObserver(observer); }
+                catch (Throwable error) { Reflect.log(error); }
+            }
+            resolver = context.getContentResolver();
+            boundFeatures = features;
+            boundPackage = pkg;
+            main = new Handler(Looper.getMainLooper());
+            ContentObserver candidate = new ContentObserver(main) {
+                @Override public void onChange(boolean selfChange) { reload(); }
+                @Override public void onChange(boolean selfChange, Uri uri) { reload(); }
+            };
+            observer = null;
+            try {
+                // Register first, then read: a write racing with attach cannot be lost.
+                for (int feature : features) {
+                    resolver.registerContentObserver(Settings.Global.getUriFor(setting(KEYS[feature])), false, candidate);
+                }
+                if (SYSTEM_UI.equals(pkg)) {
+                    resolver.registerContentObserver(Settings.Global.getUriFor(MOBILE_TEXT), false, candidate);
+                }
+                observer = candidate;
+                Log.i(Hooks.TAG, "Live settings observing: " + pkg);
+            } catch (Throwable error) {
+                try { resolver.unregisterContentObserver(candidate); }
+                catch (Throwable ignored) { }
+                Log.w(Hooks.TAG, "Live settings observer unavailable: " + pkg, error);
+            }
+            reload();
+        }
+        private static synchronized void reload() {
+            if (resolver == null || boundFeatures == null) return;
+            Snapshot before = snapshot;
+            boolean[] loaded = before.flags.clone();
+            String text = before.mobileText;
+            for (int feature : boundFeatures) {
                 try { loaded[feature] = Settings.Global.getInt(resolver, setting(KEYS[feature]), 0) == 1; }
                 catch (Throwable error) { Reflect.log(error); }
             }
-            if (SYSTEM_UI.equals(pkg)) {
-                mobileText = null;
-                try { mobileText = Settings.Global.getString(resolver, MOBILE_TEXT); }
+            if (SYSTEM_UI.equals(boundPackage)) {
+                try { text = Settings.Global.getString(resolver, MOBILE_TEXT); }
                 catch (Throwable error) { Reflect.log(error); }
             }
-            flags = loaded;
+            if (Arrays.equals(before.flags, loaded) && TextUtils.equals(before.mobileText, text)) return;
+            snapshot = new Snapshot(loaded, text);
+            StringBuilder changed = new StringBuilder();
+            for (int feature : boundFeatures) {
+                if (before.flags[feature] != loaded[feature]) {
+                    if (changed.length() > 0) changed.append(',');
+                    changed.append(feature).append('=').append(loaded[feature] ? 1 : 0);
+                }
+            }
+            if (!TextUtils.equals(before.mobileText, text)) changed.append(" text");
+            Log.i(Hooks.TAG, "Live settings updated: " + boundPackage + " [" + changed + "]");
+            main.post(() -> {
+                for (Runnable listener : listeners) {
+                    try { listener.run(); }
+                    catch (Throwable error) { Log.w(Hooks.TAG, "Live refresh failed", error); }
+                }
+            });
         }
+        /** Callbacks run on the host main thread; keep them short and retain no Activity strongly. */
+        public static void addListener(Runnable listener) { listeners.add(listener); }
+        public static void removeListener(Runnable listener) { listeners.remove(listener); }
         public static String customMobileText() {
-            String text = mobileText;
+            String text = snapshot.mobileText;
             return TextUtils.isEmpty(text) ? null : text;
         }
         public static boolean enabled(int index) {
-            boolean[] current = flags;
-            return current != null && current[index];
+            return index >= 0 && index < KEYS.length && snapshot.flags[index];
         }
         public static String key(int index) {
             String key = KEYS[index];
@@ -188,8 +266,8 @@ public final class Entry extends XposedModule {
         }
         public static String setting(String name) { return "hypercontrol_".concat(name); }
         public static int signalMask() {
-            boolean[] current = flags;
-            return current == null ? 0 : (current[7] ? 1 : 0) | (current[8] ? 2 : 0) | (current[9] ? 4 : 0);
+            boolean[] current = snapshot.flags;
+            return (current[7] ? 1 : 0) | (current[8] ? 2 : 0) | (current[9] ? 4 : 0);
         }
     }
     public static final class Keys {
@@ -204,11 +282,12 @@ public final class Entry extends XposedModule {
         public static final String POWER = "com.miui.powerkeeper";
         public static final String HTML = "com.android.htmlviewer";
         public static final String DOWNLOADS = "com.android.providers.downloads";
+        public static final String SECURITY = "com.miui.securitycenter";
         public static final String XMS = "com.xiaomi.xmsf";
         public static final String WECHAT = "com.tencent.mm";
         static boolean isAppPage(String target) {
             return target != null && switch (target) {
-                case SYSTEM_UI, POWER, HTML, DOWNLOADS, XMS, WECHAT -> true;
+                case SETTINGS, SYSTEM_UI, POWER, HTML, DOWNLOADS, SECURITY, XMS, WECHAT -> true;
                 default -> false;
             };
         }

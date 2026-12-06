@@ -6,17 +6,56 @@ import android.os.Looper; import android.provider.Settings; import android.util.
 import com.android.settings.SettingsPreferenceFragment; import com.android.settingslib.miuisettings.preference.IconPreference; import com.android.settingslib.miuisettings.preference.Preference; import com.android.settingslib.miuisettings.preference.PreferenceCategory; import com.android.settingslib.miuisettings.preference.SwitchPreference; import com.cinexaft.hypercontrol.R
 import com.cinexaft.hypercontrol.base.Entry.State; import com.cinexaft.hypercontrol.base.Entry.Targets.*; import com.cinexaft.hypercontrol.base.PageBridge.Strings; import com.cinexaft.hypercontrol.ui.AppPages; import com.cinexaft.hypercontrol.ui.ShortcutPages; import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean; import miuix.appcompat.app.ActionBar; import miuix.appcompat.app.ActionBarTransitionListener; import miuix.appcompat.app.AlertDialog; import miuix.appcompat.app.AppCompatActivity
+import com.cinexaft.hypercontrol.ui.DebugPage
+import android.database.ContentObserver
+import com.cinexaft.hypercontrol.ui.MobileTextPreference
 import miuix.appcompat.internal.util.FloatingEffectHelper; import miuix.core.util.MiuixUIUtils
 
 class NativeScreen : SettingsPreferenceFragment() {
     private var target: String? = null
+    private var debugPage: DebugPage? = null
     private var restartActionBar: ActionBar? = null
     private var restartButton: ImageView? = null
     private var restartTransition: ActionBarTransitionListener? = null
+    private var observedResolver: android.content.ContentResolver? = null
+    private val settingsObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) = refreshOptions()
+        override fun onChange(selfChange: Boolean, uri: Uri?) = refreshOptions()
+    }
+
+    private fun refreshOptions() {
+        val screen = preferenceScreen ?: return
+        fun refresh(group: PreferenceGroup) {
+            for (index in 0 until group.preferenceCount) {
+                val preference = group.getPreference(index)
+                if (preference is PreferenceGroup) refresh(preference)
+                if (preference is MobileTextPreference) preference.refresh()
+                val setting = preference.extras.getString(LIVE_SETTING) ?: continue
+                if (preference !is SwitchPreference) continue
+                try {
+                    preference.isChecked = Settings.Global.getInt(screen.context.contentResolver, setting, 0) == 1
+                    preference.isEnabled = true
+                    val summary = preference.extras.getInt(LIVE_SUMMARY)
+                    preference.summary = Strings.get(screen.context, summary)
+                } catch (error: Throwable) {
+                    Log.w("HyperControl", "Cannot refresh $setting", error)
+                    preference.isEnabled = false
+                    preference.summary = Strings.get(screen.context, R.string.hc_read_failed)
+                }
+            }
+        }
+        refresh(screen)
+    }
 
     override fun onResume() {
         super.onResume()
         val page = target ?: return
+        if (page == Pages.DEBUG) {
+            val screen = preferenceScreen ?: return
+            val controller = debugPage ?: DebugPage(screen).also { debugPage = it }
+            controller.resume()
+            return
+        }
         if (!canRestart(page)) return
         val host = activity as? AppCompatActivity ?: return
         val actionBar = host.getAppCompatActionBar() ?: return
@@ -66,7 +105,14 @@ class NativeScreen : SettingsPreferenceFragment() {
         actionBar.addActionBarTransitionListener(transition)
     }
 
+    override fun onPause() {
+        debugPage?.pause()
+        super.onPause()
+    }
+
     override fun onDestroyView() {
+        debugPage?.pause()
+        debugPage = null
         restartTransition?.let { restartActionBar?.removeActionBarTransitionListener(it) }
         restartTransition = null
         restartActionBar?.setEndView(null)
@@ -94,7 +140,23 @@ class NativeScreen : SettingsPreferenceFragment() {
     }
     override fun onStart() {
         super.onStart()
+        val resolver = context?.contentResolver
+        if (target != Pages.DEBUG && resolver != null && observedResolver == null) {
+            try {
+                resolver.registerContentObserver(Settings.Global.CONTENT_URI, true, settingsObserver)
+                observedResolver = resolver
+            } catch (error: Throwable) { Log.w("HyperControl", "Settings page observer unavailable", error) }
+        }
+        refreshOptions()
         activity?.title = preferenceScreen?.title
+    }
+    override fun onStop() {
+        observedResolver?.let { resolver ->
+            try { resolver.unregisterContentObserver(settingsObserver) }
+            catch (error: Throwable) { Log.w("HyperControl", "Settings page observer cleanup failed", error) }
+        }
+        observedResolver = null
+        super.onStop()
     }
     class Page internal constructor(private val screen: PreferenceScreen) {
         @JvmField val context: Context = screen.context
@@ -116,6 +178,8 @@ class NativeScreen : SettingsPreferenceFragment() {
             return add(SwitchPreference(context).apply {
                 key = setting
                 isPersistent = false
+                extras.putString(LIVE_SETTING, settingKey)
+                extras.putInt(LIVE_SUMMARY, summaryRes)
                 val readable = try {
                     isChecked = Settings.Global.getInt(resolver, settingKey, 0) == 1
                     true
@@ -153,8 +217,9 @@ class NativeScreen : SettingsPreferenceFragment() {
         private const val OTHER = "hc.other"
         const val EXTENDED = "hc.power_menu_settings"
         const val ADS = "hc.ad_service_settings"
+        const val DEBUG = "hc.debug_settings"
         private class Route(val target: String, val content: (Page) -> Unit, val titleRes: Int = 0) {
-            val shortcut get() = target == EXTENDED || target == ADS
+            val shortcut get() = target == EXTENDED || target == ADS || target == DEBUG
             fun title(page: Page, app: ApplicationInfo? = null): String = when {
                 titleRes != 0 -> page.text(titleRes)
                 app != null -> app.loadLabel(page.context.packageManager).toString()
@@ -163,15 +228,18 @@ class NativeScreen : SettingsPreferenceFragment() {
         }
         private val routes = arrayOf(
             Route(FRAMEWORK, AppPages::core, R.string.hc_framework),
+            Route(SETTINGS, AppPages::settings),
             Route(SYSTEM_UI, AppPages::systemUi),
             Route(POWER, AppPages::power),
             Route(HTML, AppPages::html),
             Route(DOWNLOADS, AppPages::downloads),
+            Route(SECURITY, AppPages::security),
             Route(XMS, AppPages::xms),
             Route(WECHAT, AppPages::wechat),
             Route(OTHER, AppPages::other, R.string.hc_other),
             Route(EXTENDED, ShortcutPages::extended, R.string.hc_extended),
             Route(ADS, ShortcutPages::ads, R.string.hc_ads),
+            Route(DEBUG, DebugPage::create, R.string.hc_debug),
         )
         internal fun create(manager: PreferenceManager, target: String?, homeTitle: String?): PreferenceScreen {
             val screen = manager.createPreferenceScreen(manager.context)
@@ -292,6 +360,8 @@ class NativeScreen : SettingsPreferenceFragment() {
         }
     }
     companion object {
+        private const val LIVE_SETTING = "hc.live.setting"
+        private const val LIVE_SUMMARY = "hc.live.summary"
         const val TITLE_KEY = "title"
     }
 }

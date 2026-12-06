@@ -37,6 +37,7 @@ public final class SettingsHook {
             rollback(loadHook, error);
             throw error;
         }
+        WirelessPageHook.install(loader);
     }
     private static void rollback(XposedInterface.HookHandle handle, Throwable error) {
         if (handle == null) return;

@@ -15,6 +15,7 @@ import java.lang.reflect.Method;
 public final class WechatHooks {
     private static final String TAG = "HyperControl.WeChat";
     private static volatile boolean mainProcess;
+    private static boolean installed;
 
     private interface Action { void run() throws Throwable; }
 
@@ -24,21 +25,22 @@ public final class WechatHooks {
         mainProcess = Targets.WECHAT.equals(processName);
     }
 
-    public static void onPackageReady(Entry module, XposedModuleInterface.PackageReadyParam param) {
-        if (!mainProcess || !Targets.WECHAT.equals(param.getPackageName()) || !param.isFirstPackage()) return;
+    public static synchronized void onPackageReady(Entry module, XposedModuleInterface.PackageReadyParam param) {
+        if (!mainProcess || installed || !Targets.WECHAT.equals(param.getPackageName()) || !param.isFirstPackage()) return;
         try {
             Context context = wechatContext();
             State.bind(context, Targets.WECHAT);
+            installed = true;
             ClassLoader loader = param.getClassLoader();
-            if (State.enabled(17)) {
-                try {
-                    Entry.loadDexKitLibrary();
-                    try (DexKitBridge dex = DexKitBridge.create(param.getApplicationInfo().sourceDir)) {
-                        new WechatPad(module).install(dex, loader);
-                    }
-                } catch (Throwable error) {
-                    module.log(Log.ERROR, "TabletHook", "com.tencent.mm 平板登录 Hook 初始化失败", error);
+            // Install inert callbacks even when disabled: later changes need no process restart.
+            // Keep tablet, image, typing and ads failures independent.
+            try {
+                Entry.loadDexKitLibrary();
+                try (DexKitBridge dex = DexKitBridge.create(param.getApplicationInfo().sourceDir)) {
+                    new WechatPad(module).install(dex, loader);
                 }
+            } catch (Throwable error) {
+                module.log(Log.ERROR, "TabletHook", "com.tencent.mm 平板登录 Hook 初始化失败", error);
             }
             installFeatures(loader);
         } catch (Throwable error) {
@@ -64,15 +66,12 @@ public final class WechatHooks {
     }
 
     private static void installFeatures(ClassLoader loader) {
-        if (State.enabled(18)) {
-            attempt("Original-image setup failed", () -> WechatOriginalImage.install(loader));
-        }
-        if (!State.enabled(20) && !State.enabled(21)) return;
+        attempt("Original-image setup failed", () -> WechatOriginalImage.install(loader));
         try {
             Entry.loadDexKitLibrary();
             try (DexKitBridge dex = DexKitBridge.create(loader, false)) {
-                if (State.enabled(20)) attempt("Typing setup failed", () -> WechatTyping.install(dex, loader));
-                if (State.enabled(21)) attempt("Ad-filter setup failed", () -> WechatAds.install(dex, loader));
+                attempt("Typing setup failed", () -> WechatTyping.install(dex, loader));
+                attempt("Ad-filter setup failed", () -> WechatAds.install(dex, loader));
             }
         } catch (Throwable error) {
             Log.e(TAG, "WeChat DexKit hooks initialization failed", error);
