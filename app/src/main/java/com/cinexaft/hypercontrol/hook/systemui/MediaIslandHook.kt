@@ -1,79 +1,76 @@
 package com.cinexaft.hypercontrol.hook.systemui
 
+import android.os.Handler
 import android.util.Log
-import com.cinexaft.hypercontrol.base.Entry
-import com.cinexaft.hypercontrol.base.Entry.Hooks
 import com.cinexaft.hypercontrol.base.Entry.State
-import io.github.libxposed.api.XposedInterface.Invoker.Type
-import java.lang.reflect.Method
-import java.util.Collections
+import com.cinexaft.hypercontrol.base.Entry.Targets
+import io.github.libxposed.api.XposedInterface.ExceptionMode
 import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal object MediaIslandHook {
-    private const val FEATURE = 0
     private const val TAG = "HyperControl.MediaIsland"
-    private const val PACKAGE = "com.android.systemui.statusbar.notification.mediaisland"
+    private const val HIDE_MEDIA_ISLAND = 0
+    private const val ISLAND = "$STATUS_BAR.notification.mediaisland.MiuiIslandMediaControllerImpl"
+    private const val SOURCE = "$STATUS_BAR.notification.mediacontrol.MiuiMediaNotificationControllerImpl"
 
     fun install(loader: ClassLoader) {
-        val mediaData = loader.loadClass("com.android.systemui.media.controls.shared.model.MediaData")
-        var installed = false
-        for (name in arrayOf("MiuiIslandMediaController", "MiuiIslandMediaControllerImpl")) {
-            val callback = Hooks.bySignature(loader, "$PACKAGE.$name\$mediaDataChangeListener\$1",
-                "onMediaDataChanged", arrayOf(mediaData), Void.TYPE) ?: continue
-            try {
-                installed = installLive(callback, mediaData) || installed
-            } catch (error: ReflectiveOperationException) {
-                Log.w(TAG, "Live refresh unavailable for $name", error)
-                installed = Hooks.install(callback) { chain ->
-                    if (State.enabled(FEATURE) && chain.getArg(0) != null) null else chain.proceed()
-                } || installed
-            }
-        }
-        if (!installed) Log.w(TAG, "Media island callback unavailable")
-    }
+        val media = loader.loadClass("${Targets.SYSTEM_UI}.media.controls.shared.model.MediaData")
+        val source = loader.loadClass(SOURCE)
+        val publish = source.pluginMethod("access\$setTopMediaData", Void.TYPE, source, media, static = true)
+        val listeners = source.pluginField("topMediaListeners", Set::class.java)
+        val selected = source.pluginField("topMediaData", media)
+        val island = loader.loadClass(ISLAND)
+        val listener = loader.loadClass("$ISLAND\$mediaDataChangeListener\$1")
+        val owner = listener.pluginField("this\$0", island)
+        val rendered = island.pluginField("topMediaData", media)
+        val handler = island.pluginField("uiHandler", Handler::class.java)
+        val changed = listener.pluginMethod("onMediaDataChanged", Void.TYPE, media)
+        val warned = AtomicBoolean()
 
-    private fun installLive(callback: Method, mediaData: Class<*>): Boolean {
-        val owner = callback.declaringClass.getDeclaredField("this\$0").apply { isAccessible = true }
-        val top = owner.type.getDeclaredField("topMediaData").apply { isAccessible = true }
-        if (top.type != mediaData) throw NoSuchFieldException("Unexpected topMediaData type")
-        val original = Entry.module.getInvoker(callback).setType(Type.ORIGIN)
-        // A null entry tracks a listener with no media held back. Real callbacks replace
-        // this value even while hidden, so a removed session cannot be restored later.
-        val suppressed = Collections.synchronizedMap(WeakHashMap<Any, Any?>())
-        val hooked = Hooks.install(callback) { chain ->
-            val listener = chain.thisObject ?: return@install chain.proceed()
-            val data = chain.getArg(0)
-            val hidden = State.enabled(FEATURE)
-            suppressed[listener] = if (hidden) data else null
-            when {
-                !hidden || data == null -> chain.proceed()
-                top.get(owner.get(listener)) != null -> chain.proceed(arrayOfNulls<Any>(1))
-                else -> null
-            }
-        }
-        if (!hooked) return false
+        // OS4 publishes the selected session before notifying the island. Keep only weak
+        // publishers so a removed session can never be restored from a module cache.
+        val publishers = object {
+            val active = WeakHashMap<Any, Unit>()
 
-        State.addListener {
-            val hidden = State.enabled(FEATURE)
-            val listeners = synchronized(suppressed) { suppressed.keys.toList() }
-            for (listener in listeners) {
-                try {
-                    val shown = top.get(owner.get(listener))
-                    if (hidden && shown != null) {
-                        suppressed[listener] = shown
-                        // Native teardown removes the view, detaches the binder and
-                        // unregisters casting callbacks for this controller.
-                        original.invoke(listener, null)
-                    } else if (!hidden) {
-                        val pending = suppressed[listener] ?: continue
-                        if (shown == null) original.invoke(listener, pending)
-                        suppressed[listener] = null
+            fun refresh(eventTarget: Any? = null) {
+                val snapshot = synchronized(active) { active.keys.toList() }
+                for (publisher in snapshot) {
+                    try {
+                        val registered = listeners.get(publisher) as Set<*>
+                        for (target in registered.toList()) {
+                            if (!listener.isInstance(target) || eventTarget != null && eventTarget !== target) continue
+                            val current = rendered.get(owner.get(target))
+                            val hidden = State.enb(HIDE_MEDIA_ISLAND)
+                            val desired = if (hidden) null else selected.get(publisher)
+                            // Native events can update an existing MediaData instance in place.
+                            if (current !== desired || eventTarget != null && !hidden) changed.invoke(target, desired)
+                        }
+                    } catch (failure: Throwable) {
+                        if (warned.compareAndSet(false, true)) Log.w(TAG, "Cannot refresh media island", failure)
                     }
-                } catch (error: Throwable) {
-                    Log.w(TAG, "Cannot refresh the media island", error)
                 }
             }
         }
-        return true
+        PluginHookBatch(ExceptionMode.PROTECTIVE).install {
+            link(publish) { chain ->
+                val publisher = chain.getArg(0)
+                if (publisher != null) synchronized(publishers.active) { publishers.active[publisher] = Unit }
+                chain.proceed()
+            }
+            link(changed) { chain ->
+                val target = chain.thisObject ?: return@link chain.proceed()
+                val controller = owner.get(target)
+                val ui = handler.get(controller) as Handler
+                // Match runOrPost without reading view state off main or queuing stale media.
+                if (!ui.looper.isCurrentThread) {
+                    if (ui.post { publishers.refresh(target) }) return@link null
+                    return@link chain.proceed()
+                }
+                if (!State.enb(HIDE_MEDIA_ISLAND) || chain.getArg(0) == null) return@link chain.proceed()
+                if (rendered.get(controller) == null) null else chain.proceed(arrayOfNulls<Any>(1))
+            }
+        }
+        publishers.observeSetting(HIDE_MEDIA_ISLAND) { it.refresh() }
     }
 }

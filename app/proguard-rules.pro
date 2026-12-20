@@ -47,9 +47,6 @@
     native <methods>;
 }
 
-# WechatPad compares a host coroutine parameter against this exact type name.
--keepnames interface kotlin.coroutines.Continuation
-
 # No runtime code reads kotlin.Metadata. Let R8 remove it instead of pinning it.
 # The default proguard-android-optimize.txt already preserves runtime annotations,
 # Signature, InnerClasses and EnclosingMethod; do not add a blanket *Annotation* rule.

@@ -1,51 +1,51 @@
 package com.cinexaft.hypercontrol.hook.systemui
 
 import android.graphics.Rect
+import android.util.Log
 import com.cinexaft.hypercontrol.base.Entry.Hooks
 import com.cinexaft.hypercontrol.base.Entry.State
+import java.util.concurrent.atomic.AtomicBoolean
 
 object FreeformHook {
-    private const val HOT_AREAS =
-        "com.android.wm.shell.multitasking.miuimultiwinswitch.MulWinSwitchHotAreaController"
-
-    private const val MODERN_HOT_AREAS =
-        "com.android.wm.shell.multitasking.common.cover.MultiTaskingHotAreaController"
+    private const val TAG = "HyperControl.Freeform"
+    private const val DISABLE_FULLSCREEN_DRAG = 24
+    private const val CONTROLLER = "com.android.wm.shell.multitasking.common.cover.MultiTaskingHotAreaController"
+    private const val FULLSCREEN = 0
+    private const val FREEFORM = 3
 
     @JvmStatic
     fun install(loader: ClassLoader) {
-        val controller = try { loader.loadClass(MODERN_HOT_AREAS) }
-            catch (_: ClassNotFoundException) { loader.loadClass(HOT_AREAS) }
-        val area = loader.loadClass("${controller.name}\$HotArea")
-        val origin = controller.getDeclaredMethod("getOriginHotAreaType").apply { isAccessible = true }
-        val dragType = controller.getDeclaredField("mDragType").apply { isAccessible = true }
-        val type = area.getDeclaredField("hotAreaType").apply { isAccessible = true }
-        val region = area.getDeclaredField("hotAreaRegion").apply { isAccessible = true }
-        val exclusions = if (controller.name == HOT_AREAS) {
-            area.getDeclaredField("excludeRegion").apply { isAccessible = true }
-        } else null
-        val constructor = area.getDeclaredConstructor(
-            Int::class.javaPrimitiveType, Rect::class.java, Boolean::class.javaPrimitiveType
-        ).apply { isAccessible = true }
-        val getHotArea = controller.getDeclaredMethod(
-            "getHotAreaAtPosition", Float::class.javaPrimitiveType, Float::class.javaPrimitiveType,
-            Int::class.javaPrimitiveType
+        // The OS4 WM Shell library supplies the controller shared by gesture and drop handlers.
+        val controller = loader.loadClass(CONTROLLER)
+        val area = loader.loadClass("$CONTROLLER\$HotArea")
+        val hitTest = controller.pluginMethod(
+            "getHotAreaAtPosition", area, java.lang.Float.TYPE, java.lang.Float.TYPE, Integer.TYPE
         )
-        check(Hooks.install(getHotArea) { chain ->
-            val current = chain.proceed()
-            // Only task drags originating in freeform mode; leave icons and split/fullscreen tasks alone.
-            if (current == null || !State.enabled(24) || type.getInt(current) != 0
-                || origin.invoke(chain.thisObject) != 3
-                || (dragType.get(chain.thisObject) as? Enum<*>)?.name != "DRAG_TASK") {
-                current
-            } else {
-                // Copy the hit region, not the shared HotArea: move/up and animations must agree.
-                val replacement = constructor.newInstance(3, region.get(current), true)
-                if (exclusions != null) {
-                    @Suppress("UNCHECKED_CAST")
-                    (exclusions.get(replacement) as MutableList<Any>).addAll(exclusions.get(current) as List<Any>)
+        val origin = controller.pluginField("mOriginHotAreaType", Integer.TYPE)
+        val dragType = loader.loadClass("$CONTROLLER\$DragType")
+        val drag = controller.pluginField("mDragType", dragType)
+        val task = checkNotNull(dragType.pluginField("DRAG_TASK", dragType, static = true).get(null))
+        val type = area.pluginField("hotAreaType", Integer.TYPE)
+        val region = area.pluginField("hotAreaRegion", Rect::class.java)
+        val create = area.getDeclaredConstructor(Integer.TYPE, Rect::class.java, java.lang.Boolean.TYPE)
+            .apply { isAccessible = true }
+        val warned = AtomicBoolean()
+
+        check(Hooks.install(hitTest, callback@{ chain ->
+            val hit = chain.proceed() ?: return@callback null
+            if (!State.enb(DISABLE_FULLSCREEN_DRAG)) return@callback hit
+            try {
+                val owner = chain.thisObject
+                if (type.getInt(hit) != FULLSCREEN || drag.get(owner) !== task || origin.getInt(owner) != FREEFORM) {
+                    return@callback hit
                 }
-                replacement
+                // Preserve the host's hit testing and leave its shared region and targets untouched.
+                val bounds = region.get(hit) as? Rect ?: return@callback hit
+                create.newInstance(FREEFORM, bounds, true)
+            } catch (failure: Throwable) {
+                if (warned.compareAndSet(false, true)) Log.w(TAG, "Keeping native drag target", failure)
+                hit
             }
-        }) { "Freeform fullscreen hot area hook could not be installed" }
+        }, TAG)) { "Cannot hook OS4 freeform hit testing" }
     }
 }

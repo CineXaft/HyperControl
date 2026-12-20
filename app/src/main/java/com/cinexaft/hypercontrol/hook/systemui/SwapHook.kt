@@ -1,114 +1,82 @@
 package com.cinexaft.hypercontrol.hook.systemui
 
-import android.util.Log
-import android.view.View
-import android.view.ViewGroup
 import com.cinexaft.hypercontrol.base.Entry.Hooks
 import com.cinexaft.hypercontrol.base.Entry.State
 import com.cinexaft.hypercontrol.base.SettingsHook.Reflect
-import io.github.libxposed.api.XposedInterface
-import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
-class SwapHook : XposedInterface.Hooker {
-    override fun intercept(chain: XposedInterface.Chain): Any? {
-        val result = chain.proceed()
-        val host = chain.thisObject as? ViewGroup ?: return result
-        if (container?.isInstance(host) != true) return result
-        val saved = tracked.getOrPut(host) { Saved() }
-        if (!saved.moving) schedule(host, saved)
-        return result
+/** Keep the controller's slot order and its view indices in sync, including all SIM subslots. */
+internal class SwapHook private constructor(loader: ClassLoader) {
+    companion object {
+        private const val SWAP = 12
+        private const val UI = "$STATUS_BAR.phone.ui"
+        private const val WIFI = "wifi"
+
+        fun install(loader: ClassLoader) {
+            val hook = SwapHook(loader)
+            val add = hook.controller.pluginMethod("addIconGroup", Void.TYPE, loader.loadClass("$UI.IconManager"))
+            check(Hooks.install(add) { chain ->
+                val owner = chain.thisObject
+                if (owner != null && !hook.controllers.containsKey(owner)) {
+                    val order = Order()
+                    hook.controllers[owner] = order
+                    if (State.enb(SWAP)) hook.update(owner, order, true)
+                }
+                chain.proceed()
+            })
+            hook.observeSetting(SWAP) { it.refresh() }
+        }
     }
 
-    companion object {
-        private const val CONTAINER = "com.android.systemui.statusbar.views.MiuiStatusIconContainer"
-        private val ids = IntArray(2)
-        private var container: Class<*>? = null
-        private var installed = false
-        private val tracked = WeakHashMap<ViewGroup, Saved>()
-        private class Saved {
-            var wifi: WeakReference<View>? = null
-            var next: WeakReference<View>? = null
-            var previous: WeakReference<View>? = null
-            var index = -1
-            var moving = false
-            var posted = false
-        }
+    private val controller = loader.loadClass("$UI.StatusBarIconControllerImpl")
+    private val list = loader.loadClass("$UI.StatusBarIconList")
+    private val slot = loader.loadClass("$UI.StatusBarIconList\$Slot")
+    private val holder = loader.loadClass("$STATUS_BAR.phone.StatusBarIconHolder")
+    private val iconList = controller.pluginField("mStatusBarIconList", list)
+    private val groups = controller.pluginField("mIconGroups", ArrayList::class.java)
+    private val slots = list.pluginField("mSlots", ArrayList::class.java)
+    private val name = slot.pluginField("mName", String::class.java)
+    private val icon = slot.pluginField("mHolder", holder)
+    private val subSlots = slot.pluginField("mSubSlots", ArrayList::class.java)
+    private val remove = controller.pluginMethod("removeAllIconsForSlot", Void.TYPE, String::class.java, Boolean::class.javaPrimitiveType!!)
+    private val add = controller.pluginMethod("setIcon", Void.TYPE, String::class.java, holder)
 
-        @JvmStatic
-        fun install(classLoader: ClassLoader) {
-            if (installed) return
+    private class Order(var previous: String? = null)
+    private val controllers = WeakHashMap<Any, Order>()
+
+    private fun refresh() {
+        val enabled = State.enb(SWAP)
+        for ((owner, order) in controllers) update(owner, order, enabled)
+    }
+
+    private fun update(owner: Any, order: Order, enabled: Boolean) {
+        if (enabled == (order.previous != null)) return
+        try {
+            @Suppress("UNCHECKED_CAST")
+            val items = slots.get(iconList.get(owner)) as ArrayList<Any>
+            val from = items.indexOfFirst { name.get(it) == WIFI }
+            if (from < 0) return
+            val wifi = items[from]
+            if (!(subSlots.get(wifi) as List<*>?).isNullOrEmpty()) return
+            val anchor = items.indexOfFirst { name.get(it) == (order.previous ?: "mobile") }
+            if (anchor < 0 || (enabled && anchor >= from)) return
+            val target = if (enabled || from < anchor) anchor else anchor + 1
+            val previous = if (enabled) name.get(items[from - 1]) as String else null
+            // The first group is built directly from mSlots. For a live switch, let the
+            // controller move the existing Wi-Fi holder in every already-bound group.
+            val current = if ((groups.get(owner) as List<*>).isEmpty()) null else icon.get(wifi)
+            if (current != null) remove.invoke(owner, WIFI, true)
+            items.add(target, items.removeAt(from))
             try {
-                container = classLoader.loadClass(CONTAINER)
-                check(Hooks.install(Hooks.byNameCount(container!!, "onViewAdded", 1), SwapHook()))
-                State.addListener(Runnable {
-                    tracked.entries.toList().forEach { (host, saved) -> schedule(host, saved) }
-                })
-                installed = true
-            } catch (error: Throwable) {
-                Log.w(Hooks.TAG, "icon swap unavailable", error)
+                if (current != null) add.invoke(owner, WIFI, current)
+                order.previous = previous
+            } catch (failure: Throwable) {
+                items.add(from, items.removeAt(target))
+                if (icon.get(wifi) == null) add.invoke(owner, WIFI, current)
+                throw failure
             }
-        }
-
-        private fun schedule(host: ViewGroup, saved: Saved) {
-            if (saved.posted) return
-            saved.posted = true
-            val reference = WeakReference(host)
-            if (!host.post {
-                saved.posted = false
-                reference.get()?.let { parent ->
-                    try { order(parent, saved) } catch (error: Throwable) { Reflect.log(error) }
-                }
-            }) saved.posted = false
-        }
-
-        private fun order(parent: ViewGroup, saved: Saved) {
-            // A queued add callback must never apply the setting it saw before being posted.
-            if (!State.enabled(12)) {
-                val wifi = saved.wifi?.get()
-                if (wifi?.parent === parent && saved.index >= 0) {
-                    saved.moving = true
-                    try {
-                        parent.removeView(wifi)
-                        val next = saved.next?.get()?.let(parent::indexOfChild) ?: -1
-                        val previous = saved.previous?.get()?.let(parent::indexOfChild) ?: -1
-                        val index = when {
-                            next >= 0 -> next
-                            previous >= 0 -> previous + 1
-                            else -> saved.index.coerceAtMost(parent.childCount)
-                        }
-                        parent.addView(wifi, index)
-                    } finally { saved.moving = false }
-                }
-                saved.wifi = null
-                saved.next = null
-                saved.previous = null
-                saved.index = -1
-                return
-            }
-            val wifiId = SystemUiHooks.id(parent, "wifi_combo", ids, 0)
-            val mobileId = SystemUiHooks.id(parent, "mobile_combo", ids, 1)
-            if (wifiId <= 0 || mobileId <= 0) return
-            var wifiIndex = -1
-            var mobileIndex = -1
-            for (i in 0 until parent.childCount) {
-                val id = parent.getChildAt(i).id
-                if (wifiIndex < 0 && id == wifiId) wifiIndex = i
-                if (mobileIndex < 0 && id == mobileId) mobileIndex = i
-            }
-            if (wifiIndex < 0 || mobileIndex < 0 || wifiIndex < mobileIndex) return
-            val wifi = parent.getChildAt(wifiIndex)
-            if (saved.wifi?.get() !== wifi) {
-                saved.wifi = WeakReference(wifi)
-                saved.index = wifiIndex
-                saved.next = parent.getChildAt(wifiIndex + 1)?.let { WeakReference(it) }
-                saved.previous = parent.getChildAt(wifiIndex - 1)?.let { WeakReference(it) }
-            }
-            saved.moving = true
-            try {
-                parent.removeViewAt(wifiIndex)
-                parent.addView(wifi, mobileIndex)
-            } finally { saved.moving = false }
+        } catch (failure: Throwable) {
+            Reflect.log(failure)
         }
     }
 }

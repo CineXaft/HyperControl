@@ -65,6 +65,4 @@
     <public type="string" name="hc_n_title" id="0x7f010073" />
     <public type="string" name="hc_safe_volume" id="0x7f010079" />
     <public type="string" name="hc_safe_volume_desc" id="0x7f01007a" />
-    <public type="string" name="hc_wechat_pad" id="0x7f01007b" />
-    <public type="string" name="hc_wechat_pad_desc" id="0x7f01007c" />
 </resources>

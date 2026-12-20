@@ -8,79 +8,98 @@ import android.view.View
 import android.widget.Toast
 import com.cinexaft.hypercontrol.base.Entry.Hooks
 import com.cinexaft.hypercontrol.base.Entry.State
-import org.luckypray.dexkit.query.FindMethod
-import org.luckypray.dexkit.query.matchers.MethodMatcher
 import java.lang.reflect.Field
 
-/** Security Center purification features: clipboard notice, battery information. */
 object SecurityCenterHooks {
     private const val TAG = "HyperControl.SecurityCenter"
-    private const val CLIPBOARD = 26
-    private const val TOAST_LOG_MARKER = "showToastInternal  for "
-    private const val TOAST_TEXT_RES = "overlay_read_clip_toast"
-    private const val CLIPBOARD_TYPE = 1
-    private var clipboardAttempted = false
+    private const val CLIPBOARD_NOTICE = 26
+    private const val READ_CLIPBOARD = 1
+    private const val TOAST_ANCHOR = "showToastInternal  for "
+    private const val READ_NOTICE_RESOURCE = "overlay_read_clip_toast"
+    private var clipboardStarted = false
 
     @JvmStatic
     fun install(loader: ClassLoader) {
-        installFeature("battery information") { SecurityBatteryInfo.install(loader) }
-        installFeature("USB installation broker") { UsbInstallBroker.install(loader) }
-    }
-
-    private inline fun installFeature(name: String, block: () -> Unit) {
         try {
-            block()
+            SecurityBatteryInfo.install(loader)
         } catch (error: Throwable) {
-            Log.w(TAG, "$name hook initialization failed", error)
+            Log.w(TAG, "Battery information unavailable", error)
         }
     }
 
-    // Clipboard notice: the overlay builder is an obfuscated class, identified by its debug marker.
     @JvmStatic
     @Synchronized
-    fun installClipboard(context: Context, loader: ClassLoader) {
-        if (clipboardAttempted) return
-        clipboardAttempted = true
-        // Resolve regardless of the option. The installed event hook reads live State, so toggles
-        // before, during or after either a cache hit or a cold scan all converge without a restart.
-        SecurityCenterDex.resolve(context, "clipboard_toast", { bridge ->
-            val owners = bridge.findMethod(FindMethod.create().matcher(MethodMatcher.create().addEqString(TOAST_LOG_MARKER)))
-                .map { it.className }.distinct()
-            owners.singleOrNull()?.let { mapOf("class" to it) } ?: emptyMap()
-        }) { found ->
-            installFeature("clipboard notice") { found["class"]?.let { hookToast(it, loader) } }
+    fun clipH(context: Context, loader: ClassLoader) {
+        if (clipboardStarted) return
+        clipboardStarted = true
+        SecurityCenterDex.resolve(context, TOAST_ANCHOR) { name ->
+            try {
+                installClipboardNotice(loader.loadClass(name))
+            } catch (error: Throwable) {
+                Log.w(TAG, "Clipboard notice unavailable", error)
+            }
         }
     }
 
-    private fun hookToast(name: String, loader: ClassLoader) {
-        val type = loader.loadClass(name)
-        val intType = Int::class.javaPrimitiveType
-        val build = type.declaredMethods.singleOrNull {
-            it.parameterCount == 2 && it.parameterTypes[0] == String::class.java &&
-                it.parameterTypes[1] == intType && it.returnType == View::class.java
+    private fun installClipboardNotice(owner: Class<*>) {
+        val method = owner.declaredMethods.singleOrNull { candidate ->
+            if (candidate.parameterCount != 2 || candidate.returnType != View::class.java) {
+                return@singleOrNull false
+            }
+            val parameters = candidate.parameterTypes
+            parameters[0] == String::class.java && parameters[1] == Int::class.javaPrimitiveType
         }
-        val contextField: Field? = type.declaredFields.singleOrNull { it.type == Context::class.java }?.apply { isAccessible = true }
-        if (build == null || contextField == null) {
-            Log.w(TAG, "clipboard overlay shape changed: $name")
+        val context = owner.declaredFields.singleOrNull { it.type == Context::class.java }
+        if (method == null || context == null) {
+            Log.w(TAG, "Clipboard overlay shape changed: ${owner.name}")
             return
         }
-        // The caller null-checks the built view and returns, so null suppresses only this overlay.
-        Hooks.install(build) { chain ->
-            if (State.enabled(CLIPBOARD) && chain.getArg(1) == CLIPBOARD_TYPE &&
-                showToast(contextField.get(chain.thisObject) as? Context, chain.getArg(0) as? String)) null
-            else chain.proceed()
+        context.isAccessible = true
+        val notice = ClipboardNotice(context)
+        Hooks.install(method) { chain ->
+            val replaced = State.enb(CLIPBOARD_NOTICE) && chain.getArg(1) == READ_CLIPBOARD &&
+                notice.enqueue(chain.thisObject, chain.getArg(0) as? String)
+            if (replaced) null else chain.proceed()
         }
     }
 
-    private fun showToast(context: Context?, source: String?): Boolean {
-        if (context == null || source.isNullOrBlank()) return false
-        val label = try {
-            val pm = context.packageManager
-            pm.getApplicationInfo(source, 0).loadLabel(pm).toString()
-        } catch (_: Throwable) { source }
-        val id = context.resources.getIdentifier(TOAST_TEXT_RES, "string", context.packageName)
-        val text = if (id != 0) runCatching { context.getString(id, label) }.getOrDefault(label) else label
-        Handler(Looper.getMainLooper()).post { Toast.makeText(context, text, Toast.LENGTH_SHORT).show() }
-        return true
+    private class ClipboardNotice(private val contextField: Field) {
+        private val main = Handler(Looper.getMainLooper())
+        @Volatile private var messageId = -1
+
+        fun enqueue(owner: Any?, source: String?): Boolean {
+            if (source.isNullOrBlank()) return false
+            return try {
+                val context = contextField.get(owner) as? Context ?: return false
+                val message = message(context, source)
+                main.post {
+                    try {
+                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                    } catch (error: Throwable) {
+                        Log.w(TAG, "Cannot display clipboard notice", error)
+                    }
+                }
+            } catch (error: Throwable) {
+                Log.w(TAG, "Using native clipboard notice", error)
+                false
+            }
+        }
+
+        private fun message(context: Context, source: String): String {
+            val label = try {
+                val manager = context.packageManager
+                manager.getApplicationInfo(source, 0).loadLabel(manager).toString()
+            } catch (_: Throwable) {
+                source
+            }
+            // Only the resource ID is stable across locale changes and package updates.
+            var id = messageId
+            if (id == -1) {
+                id = context.resources.getIdentifier(READ_NOTICE_RESOURCE, "string", context.packageName)
+                messageId = id
+            }
+            if (id == 0) return label
+            return runCatching { context.getString(id, label) }.getOrDefault(label)
+        }
     }
 }

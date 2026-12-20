@@ -1,100 +1,161 @@
 package com.cinexaft.hypercontrol.hook.systemui
 
-import java.lang.reflect.Array as ReflectArray
-import java.lang.reflect.InvocationTargetException
-import java.lang.reflect.Method
-import java.lang.reflect.Modifier
+import android.util.Log
+import com.cinexaft.hypercontrol.base.Entry.Hooks
+import com.cinexaft.hypercontrol.base.Entry.State
+import java.lang.ref.WeakReference
 import java.lang.reflect.Proxy
+import java.util.concurrent.atomic.AtomicBoolean
 
-/** Uses the host's coroutine runtime for flows consumed by SystemUI. */
+/** The host and module have separate Kotlin class loaders. Only the reducers cross that boundary. */
 internal class HostFlowPair(private val loader: ClassLoader) {
-    private val flow = loader.loadClass("kotlinx.coroutines.flow.Flow")
-    private val function3 = loader.loadClass("kotlin.jvm.functions.Function3")
-    private val function2 = loader.loadClass("kotlin.jvm.functions.Function2")
-    private val flowKt = loader.loadClass("kotlinx.coroutines.flow.FlowKt")
-    private val pairMethod = sequenceOf("flowCombine", "combine").mapNotNull { name ->
-        try { flowKt.getDeclaredMethod(name, flow, flow, function3).apply { isAccessible = true } }
-        catch (_: NoSuchMethodException) { null }
-    }.firstOrNull()
-    private val arrayMethod = if (pairMethod == null) flowKt.declaredMethods.singleOrNull { method ->
-        val params = method.parameterTypes
-        method.name == "combine" && params.size == 2 && params[0].componentType == flow && params[1] == function2
-    }?.apply { isAccessible = true } else null
-    private val pairConstructor = if (pairMethod == null && arrayMethod == null) {
-        sequenceOf(
-            "kotlinx.coroutines.flow.FlowKt__ZipKt\$combine\$\$inlined\$unsafeFlow\$1",
-            "kotlinx.coroutines.flow.FlowKt__ZipKt\$combine\$\$inlined\$combineUnsafe\$FlowKt__ZipKt\$1"
-        ).mapNotNull { name ->
+    private companion object { const val FLOW = "kotlinx.coroutines.flow" }
+
+    private val flow by lazy { loader.loadClass("$FLOW.Flow") }
+    private val operators by lazy { loader.loadClass("$FLOW.FlowKt") }
+    private val distinct by lazy { operators.getDeclaredMethod("distinctUntilChanged", flow) }
+    private val factory by lazy {
+        loader.loadClass("$FLOW.StateFlowKt").getDeclaredMethod("MutableStateFlow", Any::class.java)
+    }
+    private val setter by lazy {
+        factory.returnType.getMethod("setValue", Any::class.java).apply { isAccessible = true }
+    }
+
+    fun flag(slot: Int) = setting(slot) { State.enb(slot) }
+
+    fun setting(slot: Int, read: () -> Any?): Any {
+        val input = checkNotNull(factory.invoke(null, read()))
+        val write = setter
+        input.observeSetting(slot) { write.invoke(it, read()) }
+        write.invoke(input, read())
+        return input
+    }
+
+    private fun reducer(type: Class<*>, transform: (Array<*>) -> Any?): Any =
+        Proxy.newProxyInstance(loader, arrayOf(type)) { proxy, method, args ->
+            when (method.name) {
+                "invoke" -> transform(checkNotNull(args))
+                "equals" -> proxy === args?.get(0)
+                "hashCode" -> System.identityHashCode(proxy)
+                "toString" -> "HyperControl status bar transform"
+                else -> error("Unexpected reducer method: $method")
+            }
+        }
+
+    fun combine(setting: Any, transform: (Any?, Any?) -> Any?): (Any) -> Any {
+        val type = loader.loadClass("kotlin.jvm.functions.Function3")
+        val operator = operators.getDeclaredMethod("flowCombine", flow, flow, type)
+        val function = reducer(type) { transform(it[0], it[1]) }
+        return { source -> checkNotNull(operator.invoke(null, source, setting, function)) }
+    }
+
+    fun combine3(first: Any, second: Any, transform: (Any?, Any?, Any?) -> Any?): (Any) -> Any {
+        val type = loader.loadClass("kotlin.jvm.functions.Function4")
+        val operator = operators.getDeclaredMethod("combine", flow, flow, flow, type)
+        val function = reducer(type) { transform(it[0], it[1], it[2]) }
+        return { source -> checkNotNull(operator.invoke(null, source, first, second, function)) }
+    }
+
+    fun combine4(first: Any, second: Any, third: Any, transform: (Any?, Any?, Any?, Any?) -> Any?): (Any) -> Any {
+        val type = loader.loadClass("kotlin.jvm.functions.Function5")
+        val operator = operators.getDeclaredMethod("combine", flow, flow, flow, flow, type)
+        val function = reducer(type) { transform(it[0], it[1], it[2], it[3]) }
+        return { source -> checkNotNull(operator.invoke(null, source, first, second, third, function)) }
+    }
+
+    fun combine5(first: Any, second: Any, third: Any, fourth: Any,
+                 transform: (Any?, Any?, Any?, Any?, Any?) -> Any?): (Any) -> Any {
+        val type = loader.loadClass("kotlin.jvm.functions.Function6")
+        val operator = operators.getDeclaredMethod("combine", flow, flow, flow, flow, flow, type)
+        val function = reducer(type) { transform(it[0], it[1], it[2], it[3], it[4]) }
+        return { source -> checkNotNull(operator.invoke(null, source, first, second, third, fourth, function)) }
+    }
+
+    /** Match the cell provider's stateIn(scope, WhileSubscribed(), initial). */
+    val stateIn: (Any, Any, Any?) -> Any by lazy {
+        val method = operators.getDeclaredMethod("stateIn", flow, loader.loadClass("kotlinx.coroutines.CoroutineScope"),
+            loader.loadClass("$FLOW.SharingStarted"), Any::class.java)
+        val started = loader.loadClass("$FLOW.SharingStarted\$Companion")
+            .getDeclaredMethod("WhileSubscribed\$default", Integer.TYPE).invoke(null, 3)
+        val builder: (Any, Any, Any?) -> Any = { updates, scope, initial ->
+            checkNotNull(method.invoke(null, updates, scope, started, initial))
+        }
+        builder
+    }
+
+    // Installed once before Application.attach. Both decorations use the same per-SIM scope.
+    private val mobileBindings = ArrayList<(Any, Int, Any, Any, Any) -> Unit>()
+
+    fun onMobileCreated(name: String, bind: (Any, Int, Any, Any, Any) -> Unit) {
+        if (mobileBindings.isEmpty()) installMobileFactory()
+        val warned = AtomicBoolean()
+        mobileBindings.add { parent, id, owner, cell, scope ->
             try {
-                loader.loadClass(name).getDeclaredConstructor(flow, flow, function3).apply { isAccessible = true }
-            } catch (_: ReflectiveOperationException) { null }
-        }.firstOrNull() ?: throw NoSuchMethodException("no compatible two-flow combine implementation")
-    } else null
-
-    fun setting(value: Any?): Setting {
-        val state = loader.loadClass("kotlinx.coroutines.flow.StateFlowKt")
-            .getDeclaredMethod("MutableStateFlow", Any::class.java)
-            .apply { isAccessible = true }.invoke(null, value)!!
-        // The MutableStateFlow interface on marble omits the concrete setter.
-        val setter = state.javaClass.getMethod("setValue", Any::class.java).apply { isAccessible = true }
-        check(setter.returnType == Void.TYPE && !Modifier.isStatic(setter.modifiers))
-        return Setting(state, setter)
-    }
-
-    fun reducer(transform: (Any?, Any?) -> Any?): Any = Proxy.newProxyInstance(
-        loader, arrayOf(if (arrayMethod != null) function2 else function3)
-    ) { proxy, method, args ->
-        when (method.name) {
-            "invoke" -> if (arrayMethod != null) {
-                val values = args!![0] as Array<*>
-                transform(values[0], values[1])
-            } else transform(args!![0], args[1])
-            "toString" -> "HyperControl flow transform"
-            "hashCode" -> System.identityHashCode(proxy)
-            "equals" -> proxy === args?.getOrNull(0)
-            else -> null
-        }
-    }
-
-    fun combine(first: Any?, second: Any?, transform: Any?): Any {
-        pairMethod?.let { return it.invoke(null, first, second, transform)!! }
-        arrayMethod?.let {
-            val flows = ReflectArray.newInstance(flow, 2)
-            ReflectArray.set(flows, 0, first)
-            ReflectArray.set(flows, 1, second)
-            return it.invoke(null, flows, transform)!!
-        }
-        return pairConstructor!!.newInstance(first, second, transform)
-    }
-
-    fun stateDecorator(type: Class<*>, current: (Any?) -> Any?): (Any, Any) -> Any {
-        if (type == flow) return { _, combined -> combined }
-        check(type.isInterface && flow.isAssignableFrom(type))
-        val collect = flow.methods.single { it.name == "collect" && it.parameterCount == 2 }
-        val stateValue = type.getMethod("getValue")
-        val distinct = flowKt.getMethod("distinctUntilChanged", flow)
-        return { source, combined ->
-            val updates = distinct.invoke(null, combined)
-            Proxy.newProxyInstance(loader, arrayOf(type)) { proxy, method, args ->
-                val params = args ?: emptyArray()
-                try {
-                    when (method.name) {
-                        "collect" -> collect.invoke(updates, *params)
-                        "getValue" -> current(stateValue.invoke(source))
-                        "getReplayCache" -> listOf(current(stateValue.invoke(source)))
-                        "hashCode" -> System.identityHashCode(proxy)
-                        "equals" -> proxy === params.getOrNull(0)
-                        else -> method.invoke(source, *params)
-                    }
-                } catch (error: InvocationTargetException) {
-                    // Coroutine cancellation must reach the host as its original exception.
-                    throw error.targetException
-                }
+                bind(parent, id, owner, cell, scope)
+            } catch (error: Throwable) {
+                if (warned.compareAndSet(false, true)) Log.w("HyperControl.SystemUI", "Cannot bind $name", error)
             }
         }
     }
 
-    class Setting(val flow: Any, private val setter: Method) {
-        fun set(value: Any?) { setter.invoke(flow, value) }
+    private fun installMobileFactory() {
+        val models = loader.loadClass("$MOBILE_MODELS.MobileIconsViewModel")
+        val mobile = loader.loadClass("$MOBILE_MODELS.MiuiMobileIconVMImpl")
+        val cell = loader.loadClass("$MOBILE_MODELS.MiuiCellularIconVM")
+        val triple = loader.loadClass("kotlin.Triple")
+        val create = models.pluginMethod("createViewModel", triple, Integer.TYPE)
+        val third = triple.pluginMethod("getThird", Any::class.java)
+        val provider = mobile.pluginMethod("getCellProvider", cell)
+        val scope = cell.pluginField("scope", loader.loadClass("kotlinx.coroutines.internal.ContextScope"))
+        val warned = AtomicBoolean()
+        check(Hooks.install(create) callback@{ chain ->
+            val result = chain.proceed() ?: return@callback null
+            try {
+                val parent = chain.thisObject ?: return@callback result
+                val id = chain.getArg(0) as Int
+                val owner = third.invoke(result)
+                if (!mobile.isInstance(owner)) return@callback result
+                val cellular = checkNotNull(provider.invoke(owner))
+                val ownerScope = checkNotNull(scope.get(cellular))
+                for (bind in mobileBindings) bind(parent, id, owner, cellular, ownerScope)
+            } catch (error: Throwable) {
+                if (warned.compareAndSet(false, true)) Log.w("HyperControl.SystemUI", "Cannot bind mobile model", error)
+            }
+            result
+        })
+    }
+
+    /** Host model inputs are immutable. Reuse the decorated flow while a binder still owns it. */
+    fun hook(model: Class<*>, name: String, transform: (Any, Any) -> Any) {
+        val getter = model.pluginMethod(name, flow)
+        val deduplicate = distinct
+        val warned = AtomicBoolean()
+        val bindings = ArrayList<Binding>()
+        check(Hooks.install(getter) callback@{ chain ->
+            val source = chain.proceed() ?: return@callback null
+            val owner = chain.thisObject ?: return@callback source
+            try {
+                synchronized(bindings) {
+                    for (i in bindings.lastIndex downTo 0) {
+                        val item = bindings[i]
+                        val result = item.result.get()
+                        if (result == null || item.owner.get() == null) bindings.removeAt(i)
+                        else if (item.owner.get() === owner && item.source.get() === source) return@callback result
+                    }
+                    val filtered = checkNotNull(deduplicate.invoke(null, transform(owner, source)))
+                    bindings.add(Binding(owner, source, filtered))
+                    filtered
+                }
+            } catch (error: Throwable) {
+                if (warned.compareAndSet(false, true)) Log.w("HyperControl.SystemUI", "Cannot bind $name", error)
+                source
+            }
+        })
+    }
+
+    private class Binding(owner: Any, source: Any, result: Any) {
+        val owner = WeakReference(owner)
+        val source = WeakReference(source)
+        val result = WeakReference(result)
     }
 }

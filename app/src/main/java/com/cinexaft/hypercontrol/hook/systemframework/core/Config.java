@@ -1,88 +1,34 @@
 package com.cinexaft.hypercontrol.hook.systemframework.core;
-
-import android.content.Context; import android.database.ContentObserver; import android.net.Uri; import android.os.Handler; import android.os.Looper; import android.provider.Settings;
-import com.cinexaft.hypercontrol.base.Entry.Keys; import com.cinexaft.hypercontrol.base.Entry.State; import com.cinexaft.hypercontrol.hook.systemframework.SafeVolume; import io.github.libxposed.api.XposedInterface;
-
-/** Loads the core settings at boot and keeps their snapshot up to date. */
-public final class Config extends ContentObserver {
-    private static final int FEATURE_COUNT = 10;
-    private static final String PREFIX = "hypercontrol_system_framework_n_";
-    public static volatile Context context;
-    private static Config observer;
-    private static volatile long flags;
-    private static volatile boolean ready;
-
-    private Config(Handler handler) {
-        super(handler);
-    }
-    static boolean enabled(int feature) {
-        return ready && (flags & (1L << feature)) != 0;
-    }
-    private static synchronized void init(Context systemContext, Handler handler) {
-        context = systemContext;
-        if (observer == null) {
-            var config = new Config(handler);
-            systemContext.getContentResolver().registerContentObserver(Settings.Global.CONTENT_URI, true, config);
-            observer = config;
-        }
-        refresh();
-    }
-    private static void refresh() {
-        Context systemContext = context;
-        if (systemContext == null) return;
-        // Reuse this process-wide observer; the audio hook also reads once during initialization.
-        SafeVolume.refresh(systemContext);
-        var resolver = systemContext.getContentResolver();
-        long updated = 0L;
-        for (int feature = 0; feature < FEATURE_COUNT; feature++) {
-            if (Settings.Global.getInt(resolver, State.setting(Keys.key(feature)), 0) == 1) {
-                updated |= 1L << feature;
-            }
-        }
-        if (ready && flags == updated) return;
-        flags = updated;
-        ready = true;
-        Shared.policy();
-        Audit.note("CONFIG ready; defaults OFF; changes observed live (shared-UID policy also requires reboot)");
-        for (int feature = 0; feature < FEATURE_COUNT; feature++) {
-            Audit.note("CONFIG " + Keys.name(feature) + "=" + enabled(feature));
-        }
-    }
-    @Override
-    public void onChange(boolean selfChange, Uri uri) {
-        String key = uri == null || Settings.Global.CONTENT_URI.equals(uri) ? null : uri.getLastPathSegment();
-        if (key != null && !key.startsWith(PREFIX) && !SafeVolume.KEY.equals(key)) return;
-        try {
-            refresh();
-        } catch (Throwable error) {
-            Audit.error("CONFIG refresh failed (last valid snapshot retained)", error);
-        }
-    }
-    static final class Boot implements Runnable, XposedInterface.Hooker {
-        private Context systemContext;
-        private Handler handler;
-        private int attempts;
-        @Override
-        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-            Object result = chain.proceed();
-            try {
-                systemContext = (Context) R.get(chain.getThisObject(), "mSystemContext");
-                if (handler == null) handler = new Handler(Looper.getMainLooper());
-                handler.post(this);
-                Audit.note("BOOT services returned; configuration read queued");
-            } catch (Throwable error) {
-                Audit.error("BOOT context acquisition", error);
-            }
-            return result;
-        }
-        @Override
-        public void run() {
-            try {
-                if (systemContext != null) init(systemContext, handler);
-            } catch (Throwable error) {
-                Audit.error("BOOT config unavailable; remaining original behavior until ready", error);
-                if (++attempts < 20) handler.postDelayed(this, 1500L);
-            }
-        }
-    }
-}
+import android.content.Context;
+import android.os.Handler;
+import android.provider.Settings;
+import com.cinexaft.hypercontrol.hook.systemframework.SafeVolume;
+import io.github.libxposed.api.XposedInterface.*;
+import com.cinexaft.hypercontrol.base.Entry.*;
+public final class Config extends android.database.ContentObserver{private static final int FC=10;
+private static final String P="hypercontrol_system_framework_n_";
+public static volatile Context context;
+private static Config observer;
+private static volatile long fl;
+private static volatile boolean ready;
+private Config(Handler h){super(h);}static boolean enb(int fx){return ready&&(fl&(1L<<fx))!=0;}
+private static synchronized void i(Context sc,Handler h){context=sc;if(observer==null){var c=new Config(h);
+ sc.getContentResolver().registerContentObserver(Settings.Global.CONTENT_URI,true,c);observer=c;
+ try{SafeVolume.install();}catch(Throwable error){Audit.error("Safe-volume hook unavailable",error);}}upd();}
+public static volatile boolean safeVolume;
+private static void upd(){var sc=context;if(sc==null)return;var cr=sc.getContentResolver();long u=0L;
+try{safeVolume=Settings.Global.getInt(cr,SafeVolume.KEY,0)==1;}catch(RuntimeException error){safeVolume=false;Audit.error("Safe-volume setting unavailable",error);}
+for(int fx=0;fx<FC;fx++){if(Settings.Global.getInt(cr,State.cfg(Keys.key(fx)),0)==1){u|=1L<<fx;}}if(ready&&fl==u)return;fl=u;ready=true;
+Shared.policy();Audit.note("CONFIG ready; defaults OFF; changes observed live (shared-UID policy also requires reboot)");
+for(int fx=0;fx<FC;fx++){Audit.note("CONFIG "+Keys.name(fx)+"="+enb(fx));}}
+public void onChange(boolean selfChange,android.net.Uri ur){
+String key=ur==null||Settings.Global.CONTENT_URI.equals(ur)?null:ur.getLastPathSegment();
+if(key!=null&&!key.startsWith(P)&&!SafeVolume.KEY.equals(key))return;try{upd();}catch(Throwable e){
+ Audit.error("CONFIG refresh failed (last valid snapshot retained)",e);}}static final class Boot implements Runnable,Hooker{private Context sc;
+private Handler h;
+private int a;
+public Object intercept(Chain ch)throws Throwable{var rs=ch.proceed();try{sc=(Context)R.get(ch.getThisObject(),"mSystemContext");
+ if(h==null)h=new Handler(android.os.Looper.getMainLooper());h.post(this);Audit.note("BOOT services returned; configuration read queued");
+ }catch(Throwable e){Audit.error("BOOT context acquisition",e);}return rs;}
+public void run(){try{if(sc!=null)i(sc,h);}catch(Throwable e){
+ Audit.error("BOOT config unavailable; remaining original behavior until ready",e);if(++a<20)h.postDelayed(this,1500L);}}}}

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <queries>
         <package android:name="com.android.providers.downloads"/>
         <package android:name="com.miui.powerkeeper"/>
@@ -14,8 +15,13 @@
         <package android:name="com.android.settings"/>
         <package android:name="com.android.systemui"/>
         <package android:name="com.google.android.gms"/>
+        <package android:name="com.miui.mishare.connectivity"/>
     </queries>
     <application android:allowBackup="false" android:hasCode="true" android:label="HyperControl">
+        <activity android:name=".hook.mishare.ApkViewerActivity"
+            android:exported="true" android:excludeFromRecents="true"
+            android:permission="miui.permission.USE_INTERNAL_GENERAL_API"
+            android:theme="@android:style/Theme.NoDisplay"/>
         <provider android:authorities="com.cinexaft.hypercontrol.restart" android:exported="true" android:grantUriPermissions="false" android:name="com.cinexaft.hypercontrol.base.RestartProvider" android:permission="android.permission.WRITE_SECURE_SETTINGS"/>
     </application>
 </manifest>

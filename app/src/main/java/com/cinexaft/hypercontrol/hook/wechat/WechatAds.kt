@@ -1,139 +1,79 @@
 package com.cinexaft.hypercontrol.hook.wechat
 
-import android.os.Looper
 import android.util.Log
 import android.view.View
 import com.cinexaft.hypercontrol.base.Entry.State
+import com.cinexaft.hypercontrol.base.Entry.Targets
 import com.cinexaft.hypercontrol.base.SettingsHook.Reflect
 import org.luckypray.dexkit.DexKitBridge
-import org.luckypray.dexkit.query.FindClass
-import org.luckypray.dexkit.query.matchers.ClassMatcher
+import org.luckypray.dexkit.query.FindMethod
+import org.luckypray.dexkit.query.matchers.MethodMatcher
 import java.lang.reflect.Method
 import java.util.WeakHashMap
 
-/** Hides sponsored rows without changing their layout parameters or retaining feed Activities. */
 object WechatAds {
     private const val TAG = "HyperControl.WeChat"
-    private const val ADAPTER = "com.tencent.mm.plugin.sns.ui.SnsTimeLineBaseAdapter"
-    private const val SNS_INFO = "com.tencent.mm.plugin.sns.storage.SnsInfo"
-    private val hooked = HashSet<Method>()
-    // Accessed only on the main thread. Values must never reference their View keys or feed models.
-    private class Candidate(var originalVisibility: Int? = null)
-    private val candidates = WeakHashMap<View, Candidate>()
-    private var listening = false
-    private val refresh = Runnable {
-        for ((view, candidate) in candidates.entries.map { it.key to it.value }) {
-            updateSafely(view, candidate, onlyShown = true)
-        }
-    }
-    private val attachment = object : View.OnAttachStateChangeListener {
-        override fun onViewAttachedToWindow(view: View) {
-            candidates[view]?.let { updateSafely(view, it, onlyShown = true) }
-        }
-        override fun onViewDetachedFromWindow(view: View) = Unit
-    }
+    internal const val HIDE_FEED_ADS = 21
+    private const val SNS_INFO = "${Targets.WECHAT}.plugin.sns.storage.SnsInfo"
+    private const val SNS_UI_PACKAGE = "${Targets.WECHAT}.plugin.sns.ui"
+    private val tracked = WeakHashMap<View, Int>()
+    private var installed = false
 
     @JvmStatic
     @Synchronized
-    fun install(dex: DexKitBridge, loader: ClassLoader) {
-        if (hooked.isNotEmpty()) return
+    fun install(bridge: DexKitBridge, classLoader: ClassLoader) {
+        if (installed) return
         try {
-            val adapters = dex.findClass(FindClass().matcher(ClassMatcher().usingEqStrings(ADAPTER)))
-            val binders = adapters.flatMap { it.getInstance(loader).declaredMethods.toList() }
-                .filter(::isFeedBinder).distinct()
-            Log.i(TAG, "feed ad candidates: adapters=${adapters.size}, binders=${binders.size}")
-            if (binders.size != 1) {
-                Log.w(TAG, "Expected one feed ad binder; skipping ambiguous/unsupported signatures")
+            val infoClass = classLoader.loadClass(SNS_INFO)
+            val isAd = infoClass.getMethod("isAd")
+            val binder = findBinder(bridge, classLoader, infoClass)
+            if (binder == null) {
+                Log.w(TAG, "No supported feed-ad binder found; skipping")
                 return
             }
-            val method = binders.single()
-            Reflect.hook(method) { chain ->
-                // Never mutate Views from a worker-thread binder on an unsupported host version.
-                if (Looper.myLooper() != Looper.getMainLooper()) return@hook chain.proceed()
-                for (view in chain.args.filterIsInstance<View>()) forgetSafely(view)
-                val result = chain.proceed()
-                if (result is View) {
-                    forgetSafely(result)
-                    try {
-                        // Track bound ads even while disabled so enabling can refresh visible rows.
-                        val info = findSnsInfo(chain.args)
-                        if (info != null && isAd(info)) {
-                            val candidate = Candidate()
-                            candidates[result] = candidate
-                            result.addOnAttachStateChangeListener(attachment)
-                            updateSafely(result, candidate, onlyShown = false)
-                        }
-                    } catch (error: Throwable) {
-                        Log.w(TAG, "feed ad tracking failed", error)
+            val infoIndex = binder.parameterTypes.indexOf(infoClass)
+            Reflect.hook(binder) { chain ->
+                val view = chain.proceed() as? View
+                if (view != null) {
+                    restore(view)
+                    val info = chain.getArg(infoIndex)
+                    if (info != null && isAd.invoke(info) == true) {
+                        tracked[view] = view.visibility
+                        if (State.enb(HIDE_FEED_ADS)) view.visibility = View.GONE
                     }
                 }
-                result
+                view
             }
-            hooked.add(method)
-            if (!listening) {
-                State.addListener(refresh)
-                listening = true
+            installed = true
+            State.on(HIDE_FEED_ADS) {
+                val hide = State.enb(HIDE_FEED_ADS)
+                for ((view, original) in tracked.entries.toList()) {
+                    if (hide) view.visibility = View.GONE
+                    else if (view.visibility == View.GONE) view.visibility = original
+                }
             }
-            Log.i(TAG, "feed ad filter hooked: $method")
+            Log.i(TAG, "Feed-ad hook installed: $binder")
         } catch (error: Throwable) {
-            Log.w(TAG, "ad filter setup failed", error)
+            Log.w(TAG, "Feed-ad setup failed", error)
         }
     }
 
-    private fun updateSafely(view: View, candidate: Candidate, onlyShown: Boolean) {
-        try {
-            if (!State.enabled(21)) {
-                restore(view, candidate)
-            } else if (candidate.originalVisibility == null &&
-                (!onlyShown || (view.isAttachedToWindow && view.isShown)) &&
-                view.visibility != View.GONE) {
-                // GONE collapses the row while leaving the original LayoutParams untouched.
-                candidate.originalVisibility = view.visibility
-                view.visibility = View.GONE
+    private fun findBinder(bridge: DexKitBridge, loader: ClassLoader, infoClass: Class<*>): Method? =
+        bridge.findMethod(
+            FindMethod()
+                .searchPackages(SNS_UI_PACKAGE)
+                .matcher(MethodMatcher().returnType(View::class.java)),
+        ).mapNotNull { candidate ->
+            runCatching { candidate.getMethodInstance(loader) }.getOrNull()?.takeIf { method ->
+                val parameters = method.parameterTypes
+                infoClass in parameters &&
+                    Int::class.javaPrimitiveType in parameters &&
+                    parameters.any { View::class.java.isAssignableFrom(it) }
             }
-        } catch (error: Throwable) {
-            Log.w(TAG, "feed ad visibility refresh failed", error)
-        }
-    }
+        }.distinct().singleOrNull()
 
-    private fun restore(view: View, candidate: Candidate) {
-        val original = candidate.originalVisibility ?: return
-        // Do not overwrite a different visibility subsequently chosen by WeChat.
+    private fun restore(view: View) {
+        val original = tracked.remove(view) ?: return
         if (view.visibility == View.GONE) view.visibility = original
-        candidate.originalVisibility = null
-    }
-
-    private fun forgetSafely(view: View) {
-        try {
-            val candidate = candidates.remove(view) ?: return
-            restore(view, candidate)
-            view.removeOnAttachStateChangeListener(attachment)
-        } catch (error: Throwable) {
-            Log.w(TAG, "feed ad recycled-view restore failed", error)
-        }
-    }
-
-    private fun isFeedBinder(method: Method): Boolean {
-        if (method.returnType != View::class.java) return false
-        var info = false
-        var index = false
-        var view = false
-        for (type in method.parameterTypes) {
-            info = info || SNS_INFO == type.name
-            index = index || type == Int::class.javaPrimitiveType!!
-            view = view || View::class.java.isAssignableFrom(type)
-        }
-        return info && index && view
-    }
-
-    private fun findSnsInfo(arguments: List<*>): Any? = arguments.firstOrNull {
-        it != null && SNS_INFO == it.javaClass.name
-    }
-
-    private fun isAd(info: Any): Boolean = try {
-        java.lang.Boolean.TRUE == info.javaClass.getMethod("isAd").invoke(info)
-    } catch (error: ReflectiveOperationException) {
-        Log.w(TAG, "cannot read isAd", error)
-        false
     }
 }

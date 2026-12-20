@@ -1,153 +1,23 @@
 package com.cinexaft.hypercontrol.hook.systemframework.core;
-
-import android.content.pm.ApplicationInfo; import io.github.libxposed.api.XposedInterface; import java.util.Arrays; import java.util.Objects;
-
-public final class NHook implements XposedInterface.Hooker {
-    private volatile boolean disabled;
-    private final int fid;
-    private final int kind;
-    private final String label;
-
-    public NHook(int i, int i2, String str) {
-        this.fid = i;
-        this.kind = i2;
-        this.label = str;
-    }
-
-    private void fail(Throwable th) {
-        this.disabled = true;
-        Audit.error("DISABLED reflection/override failure: ".concat(this.label), th);
-    }
-    private void hit() {
-        Audit.hit(this.fid, this.label);
-    }
-    public Object intercept(XposedInterface.Chain chain) throws Throwable {
-        if (this.disabled) {
-            return chain.proceed();
-        }
-        if (Engine.guarding.get() != 0 && Boolean.TRUE.equals(Engine.origin.get())) {
-            return chain.proceed();
-        }
-        int i = this.kind;
-        if (!Config.enabled(this.fid)) return chain.proceed();
-        boolean afterOriginal = false;
-        boolean recover = false;
-        try {
-            switch (i) {
-                case 0:
-                    hit();
-                    return null;
-                case 1:
-                    hit();
-                    return Boolean.TRUE;
-                case 2:
-                    hit();
-                    return Boolean.FALSE;
-                case 3:
-                    hit();
-                    return Integer.valueOf(0);
-                case 4:
-                    byte[] bytes = (byte[]) chain.getArg(0);
-                    if (bytes.length >= 32) {
-                        byte[] digest = Arrays.copyOfRange(bytes, 0, 32);
-                        hit();
-                        return digest;
-                    }
-                    break;
-                case 5:
-                    int capability = ((Integer) chain.getArg(1)).intValue();
-                    if (capability != 4 && capability != 16) {
-                        hit();
-                        return Boolean.TRUE;
-                    }
-                    break;
-                case 6:
-                    if (Config.enabled(1) && R.stack("verifySignatures")) {
-                        hit();
-                        return Boolean.TRUE;
-                    }
-                    break;
-                case 7:
-                    if ((((ApplicationInfo) chain.getThisObject()).flags & 129) != 0) {
-                        hit();
-                        return Boolean.TRUE;
-                    }
-                    break;
-                case 8:
-                    Object target = chain.getThisObject();
-                    R.set(target, "mInstallFlags", Integer.valueOf(((Integer) R.get(target, "mInstallFlags")).intValue() | 524288));
-                    hit();
-                    break;
-                case 9:
-                    afterOriginal = true;
-                    break;
-                case 10:
-                    recover = !Config.enabled(5);
-                    break;
-                case 11:
-                case 12:
-                    // Evaluate both checks in their live installation context; never leak a thread-local grant.
-                    if (R.stack("preparePackage", "reconcileInstallPackages", "preparePackageLI", "installPackageLI")) {
-                        hit();
-                        return Boolean.TRUE;
-                    }
-                    break;
-                case 13:
-                    afterOriginal = Config.enabled(1);
-                    break;
-                case 14:
-                    recover = true;
-                    break;
-                case 15:
-                case 16:
-                    if (Config.enabled(1) && Shared.update(chain.getThisObject(), chain.getArg(0), i == 16)) {
-                        hit();
-                    }
-                    break;
-                default:
-                    break;
-            }
-        } catch (Throwable throwable) {
-            fail(throwable);
-        }
-        // Original exceptions must propagate, not disable the override as a reflection failure.
-        if (afterOriginal) {
-            Object result = chain.proceed();
-            try {
-                if (i == 9) {
-                    R.set(chain.getThisObject(), "signatureSchemeRollbackProtectionsEnforced", Boolean.FALSE);
-                    hit();
-                } else if (Boolean.FALSE.equals(result)
-                        && Objects.equals(R.noArgs(chain.getArg(1), "getPackageName"), chain.getArg(0))) {
-                    result = Boolean.TRUE;
-                    hit();
-                }
-            } catch (Throwable throwable) {
-                fail(throwable);
-            }
-            return result;
-        }
-        if (recover) {
-            Object[] outcome = new Object[2];
-            try {
-                outcome[0] = chain.proceed();
-            } catch (Throwable throwable) {
-                outcome[1] = throwable;
-            }
-            try {
-                if (i == 10) {
-                    Recovery.bytes(chain, outcome);
-                } else {
-                    Recovery.v1(chain, outcome);
-                }
-            } catch (Throwable throwable) {
-                fail(throwable);
-            }
-            if (outcome[1] != null) {
-                throw (Throwable) outcome[1];
-            }
-            return outcome[0];
-        }
-        return chain.proceed();
-    }
-}
+import io.github.libxposed.api.XposedInterface.*;
+public final class NHook implements Hooker{private volatile boolean d;
+private final int fi,k;
+private final String l;
+public NHook(int i,int i2,String s){this.fi=i;this.k=i2;this.l=s;}
+private void f(Throwable th){this.d=true;Audit.error("DISABLED reflection/override failure: ".concat(this.l),th);}
+private void hit(){Audit.hit(this.fi,this.l);}
+public Object intercept(Chain c)throws Throwable{if(this.d){return c.proceed();}
+if(Engine.guarding.get()!=0&&Boolean.TRUE.equals(Engine.origin.get())){return c.proceed();}int i=this.k;
+if(!Config.enb(this.fi))return c.proceed();var ao=false;var r=false;try{switch(i){case 0:hit();return null;case 1:hit();return Boolean.TRUE;
+ case 2:hit();return Boolean.FALSE;case 3:hit();return Integer.valueOf(0);case 4:byte[]b=(byte[])c.getArg(0);if(b.length>=32){
+ byte[]di=java.util.Arrays.copyOfRange(b,0,32);hit();return di;}break;case 5:int ca=((Integer)c.getArg(1)).intValue();if(ca!=4&&ca!=16){hit();
+ return Boolean.TRUE;}break;case 6:if(Config.enb(1)&&R.stack("verifySignatures")){hit();return Boolean.TRUE;}break;case 7:
+ if((((android.content.pm.ApplicationInfo)c.getThisObject()).flags&129)!=0){hit();return Boolean.TRUE;}break;case 8:var ta=c.getThisObject();
+ R.set(ta,"mInstallFlags",Integer.valueOf(((Integer)R.get(ta,"mInstallFlags")).intValue()|524288));hit();break;case 9:ao=true;break;case 10:
+ r=!Config.enb(5);break;case 11:case 12:if(R.stack("preparePackage","reconcileInstallPackages","preparePackageLI","installPackageLI")){hit();
+ return Boolean.TRUE;}break;case 13:ao=Config.enb(1);break;case 14:r=true;break;case 15:case 16:
+ if(Config.enb(1)&&Shared.update(c.getThisObject(),c.getArg(0),i==16)){hit();}break;default:break;}}catch(Throwable t){f(t);}if(ao){
+ var re=c.proceed();try{if(i==9){R.set(c.getThisObject(),"signatureSchemeRollbackProtectionsEnforced",Boolean.FALSE);hit();
+ }else if(Boolean.FALSE.equals(re)&&java.util.Objects.equals(R.noArgs(c.getArg(1),"getPackageName"),c.getArg(0))){re=Boolean.TRUE;hit();}
+ }catch(Throwable t){f(t);}return re;}if(r){Object[]o=new Object[2];try{o[0]=c.proceed();}catch(Throwable t){o[1]=t;}try{if(i==10){
+ Recovery.bytes(c,o);}else{Recovery.v1(c,o);}}catch(Throwable t){f(t);}if(o[1]!=null){throw(Throwable)o[1];}return o[0];}return c.proceed();}}

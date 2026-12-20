@@ -1,66 +1,86 @@
 package com.cinexaft.hypercontrol.hook.systemui
 
-import android.content.Context
 import android.content.pm.ApplicationInfo
-import android.util.Log
-import com.cinexaft.hypercontrol.base.Entry.Hooks
+import com.cinexaft.hypercontrol.base.Entry
+import com.cinexaft.hypercontrol.base.Entry.Targets
+import com.cinexaft.hypercontrol.base.SettingsHook.Reflect
+import io.github.libxposed.api.XposedInterface.ExceptionMode
+import io.github.libxposed.api.XposedInterface.HookHandle
+import io.github.libxposed.api.XposedInterface.Hooker
+import java.lang.reflect.Executable
+import java.lang.reflect.Field
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 
-/** Discover the real plugin loader, without forcing plugin creation or touching its cache. */
+internal const val PLUGIN_NAMESPACE = "miui.systemui"
+
 internal object ControlCenterPlugin {
-    private const val TAG = "HyperControl.ControlCenter"
-    private const val PACKAGE = "miui.systemui.plugin"
+    private val installed = java.util.WeakHashMap<ClassLoader, Boolean>()
 
-    fun install(host: ClassLoader, onLoader: (ClassLoader) -> Unit) {
-        var installed = false
-        // dada: called before Class.forName(..., true, loader) initializes the plugin.
-        val factory = Hooks.bySignature(host,
-            "com.android.systemui.shared.plugins.PluginInstance\$PluginFactory",
-            "createClassLoader", emptyArray(), ClassLoader::class.java)
-        if (factory != null) {
+    fun install(loader: ClassLoader) {
+        val factory = loader.loadClass("${Targets.SYSTEM_UI}.shared.plugins.PluginInstance\$PluginFactory")
+        val create = factory.pluginMethod("createClassLoader", ClassLoader::class.java)
+        val app = factory.pluginField("pluginAppInfo", ApplicationInfo::class.java)
+        Entry.mod.deoptimize(create)
+        Reflect.linkH(create, { chain ->
+            val result = chain.proceed()
             try {
-                val info = factory.declaringClass.getDeclaredField("pluginAppInfo").apply {
-                    check(type == ApplicationInfo::class.java)
-                    isAccessible = true
+                if (result is ClassLoader && (app.get(chain.thisObject) as? ApplicationInfo)?.packageName == "$PLUGIN_NAMESPACE.plugin") {
+                    bind(result)
                 }
-                installed = Hooks.install(factory, { chain ->
-                    val result = chain.proceed()
-                    // Do not catch or replay a failed native invocation.
-                    try {
-                        if ((info.get(chain.thisObject) as? ApplicationInfo)?.packageName == PACKAGE &&
-                            result is ClassLoader) onLoader(result)
-                    } catch (error: Throwable) {
-                        Log.w(TAG, "Plugin loader notification failed", error)
-                    }
-                    result
-                }, TAG)
             } catch (error: Throwable) {
-                Log.w(TAG, "Plugin loader factory unavailable", error)
+                Reflect.log(error)
             }
-        }
-        // Both inspected hosts use this lifecycle callback. It is also a fallback
-        // for hosts whose private factory layout differs; never hook the old
-        // onPluginConnected default method, which these controllers bypass.
+            result
+        }, ExceptionMode.PROTECTIVE)
+    }
+
+    @Synchronized
+    private fun bind(loader: ClassLoader) {
+        if (installed.put(loader, true) != null) return
+        installFeature("control center low-end animation") { ControlCenterTailHook.install(loader) }
+        installFeature("tile shape") { ControlCenterShapeHook.install(loader) }
+        installFeature("island plugin") { SuperIslandHook.install(loader) }
+    }
+}
+
+internal fun Class<*>.pluginField(name: String, expected: Class<*>, static: Boolean = false): Field =
+    getDeclaredField(name).apply {
+        check(type == expected && Modifier.isStatic(modifiers) == static) { "Unexpected field: $this" }
+        isAccessible = true
+    }
+
+internal fun Class<*>.pluginMethod(
+    name: String,
+    result: Class<*>,
+    vararg parameters: Class<*>,
+    static: Boolean? = false
+): Method = getDeclaredMethod(name, *parameters).apply {
+    check(returnType == result && (static == null || Modifier.isStatic(modifiers) == static)) { "Unexpected method: $this" }
+    isAccessible = true
+}
+
+/** Hooks remain inert until all of a renderer's lifecycle callbacks are installed. */
+internal class PluginHookBatch(private val mode: ExceptionMode) {
+    private val handles = ArrayList<HookHandle>()
+
+    fun link(method: Executable, hook: Hooker) {
+        Entry.mod.deoptimize(method)
+        handles.add(Reflect.linkH(method, hook, mode))
+    }
+
+    fun install(register: PluginHookBatch.() -> Unit) {
         try {
-            val plugin = host.loadClass("com.android.systemui.plugins.Plugin")
-            val lifecycle = host.loadClass("com.android.systemui.plugins.PluginLifecycleManager")
-            val loaded = Hooks.bySignature(host,
-                "com.miui.systemui.controlcenter.container.ControlCenterContentController",
-                "onPluginLoaded", arrayOf(plugin, Context::class.java, lifecycle), Void.TYPE)
-            if (loaded != null) {
-                val callback = Hooks.install(loaded, { chain ->
-                    try {
-                        val context = chain.getArg(1) as? Context
-                        if (context?.packageName == PACKAGE) onLoader(context.classLoader)
-                    } catch (error: Throwable) {
-                        Log.w(TAG, "Control-center plugin context unavailable", error)
-                    }
-                    chain.proceed()
-                }, TAG)
-                installed = callback || installed
+            register()
+        } catch (failure: Throwable) {
+            for (index in handles.lastIndex downTo 0) {
+                try {
+                    handles[index].unhook()
+                } catch (cleanup: Throwable) {
+                    if (cleanup !== failure) failure.addSuppressed(cleanup)
+                }
             }
-        } catch (error: Throwable) {
-            Log.w(TAG, "Control-center plugin lifecycle unavailable", error)
+            throw failure
         }
-        if (!installed) Log.w(TAG, "No supported control-center plugin loader; shape hook skipped")
     }
 }

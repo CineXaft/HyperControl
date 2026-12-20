@@ -1,0 +1,3 @@
+# Keep main source byte counts stable on Windows checkouts.
+app/src/main/java/**/*.java text eol=lf
+app/src/main/java/**/*.kt text eol=lf

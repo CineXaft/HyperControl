@@ -1,280 +1,326 @@
 package com.cinexaft.hypercontrol.base;
 
-import android.app.Application; import android.content.ContentResolver; import android.content.Context; import android.provider.Settings; import android.text.TextUtils;
-import android.util.Log; import com.cinexaft.hypercontrol.base.SettingsHook.Reflect; import com.cinexaft.hypercontrol.hook.systemframework.core.Engine; import com.cinexaft.hypercontrol.hook.systemframework.SafeVolume; import com.cinexaft.hypercontrol.hook.systemframework.PasskeyHooks; import com.cinexaft.hypercontrol.hook.systemframework.FlagSecure;
-import com.cinexaft.hypercontrol.hook.security.SecurityHooks; import com.cinexaft.hypercontrol.hook.downloads.DownloadHooks; import com.cinexaft.hypercontrol.hook.html.HtmlHooks; import com.cinexaft.hypercontrol.hook.power.PowerHooks; import com.cinexaft.hypercontrol.hook.systemui.SystemUiHooks; import com.cinexaft.hypercontrol.hook.xms.XmsAuth; import com.cinexaft.hypercontrol.hook.wechat.WechatHooks;
-import com.cinexaft.hypercontrol.hook.settings.SettingsHooks; import com.cinexaft.hypercontrol.hook.securitycenter.SecurityCenterHooks;
-import io.github.libxposed.api.XposedInterface; import io.github.libxposed.api.XposedModule; import io.github.libxposed.api.XposedModuleInterface;
-import java.io.File; import java.lang.reflect.Method; import java.util.Arrays; import java.util.concurrent.CopyOnWriteArraySet; import android.database.ContentObserver; import android.net.Uri; import android.os.Handler; import android.os.Looper; import static com.cinexaft.hypercontrol.base.Entry.Targets.*;
+import android.app.Application;
+import android.content.Context;
+import android.text.TextUtils;
+import android.util.Log;
 
+import com.cinexaft.hypercontrol.base.SettingsHook.Reflect;
+import com.cinexaft.hypercontrol.hook.downloads.DownloadHooks;
+import com.cinexaft.hypercontrol.hook.html.HtmlHooks;
+import com.cinexaft.hypercontrol.hook.mishare.MiShareHooks;
+import com.cinexaft.hypercontrol.hook.power.PowerHooks;
+import com.cinexaft.hypercontrol.hook.security.SecurityHooks;
+import com.cinexaft.hypercontrol.hook.securitycenter.SecurityCenterHooks;
+import com.cinexaft.hypercontrol.hook.settings.SettingsHooks;
+import com.cinexaft.hypercontrol.hook.systemframework.FlagSecure;
+import com.cinexaft.hypercontrol.hook.systemframework.PasskeyHooks;
+import com.cinexaft.hypercontrol.hook.systemframework.core.Engine;
+import com.cinexaft.hypercontrol.hook.systemui.SystemUiHooks;
+import com.cinexaft.hypercontrol.hook.wechat.WechatHooks;
+import com.cinexaft.hypercontrol.hook.xms.XmsAuth;
+
+import java.io.File;
+import java.lang.reflect.Method;
+import java.util.List;
+import java.util.function.LongConsumer;
+
+import io.github.libxposed.api.XposedInterface.Chain;
+import io.github.libxposed.api.XposedInterface.ExceptionMode;
+import io.github.libxposed.api.XposedInterface.Hooker;
+import io.github.libxposed.api.XposedModule;
+import io.github.libxposed.api.XposedModuleInterface.*;
+
+import static com.cinexaft.hypercontrol.base.Entry.Targets.*;
+
+/** Xposed callbacks run in the target process, not in the module's provider. */
 public final class Entry extends XposedModule {
-    public static Entry module;
-    private static boolean installed, dexKitLoaded;
+    public static Entry mod;
+    private static boolean settingsInstalled;
+    private static boolean dexKitLoaded;
 
-
-    // A failure affects only this installation, not the next independent feature.
-    private interface Action { void run() throws Throwable; }
-    private static boolean attempt(String tag, String message, Action action) {
-        try { action.run(); return true; }
-        catch (Throwable error) { Log.e(tag, message, error); return false; }
-    }
-    public static synchronized void loadDexKitLibrary() {
+    public static synchronized void loadDK() {
         if (dexKitLoaded) return;
-        String directory = module.getModuleApplicationInfo().nativeLibraryDir;
-        if (TextUtils.isEmpty(directory)) throw new IllegalStateException("无法获取模块 native library 目录");
+        String directory = mod.getModuleApplicationInfo().nativeLibraryDir;
+        if (TextUtils.isEmpty(directory)) throw new IllegalStateException("Missing native library directory");
         File library = new File(directory, System.mapLibraryName("dexkit"));
-        if (!library.isFile()) throw new IllegalStateException("DexKit native library 不存在：" + library.getAbsolutePath());
+        if (!library.isFile()) throw new IllegalStateException("Missing DexKit library: " + library);
         System.load(library.getAbsolutePath());
         dexKitLoaded = true;
     }
-    @Override
-    public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
-        module = this;
-        WechatHooks.onModuleLoaded(param.getProcessName());
+
+    @Override public void onModuleLoaded(ModuleLoadedParam param) {
+        mod = this;
+        String process = param.getProcessName();
+        if (WECHAT.equals(process)) WechatHooks.onModuleLoaded(process);
     }
-    @Override
-    public synchronized void onPackageLoaded(XposedModuleInterface.PackageLoadedParam param) {
-        module = this;
-        String pkg = param.getPackageName();
+
+    @Override public synchronized void onPackageLoaded(PackageLoadedParam param) {
+        mod = this;
+        String name = param.getPackageName();
+        if (!Targets.isAppPage(name) || WECHAT.equals(name)) return;
         ClassLoader loader = param.getDefaultClassLoader();
-        if (SETTINGS.equals(pkg) && !installed)
-            installed = attempt(Hooks.TAG, "Settings hook initialization failed", () -> SettingsHook.install(loader));
-        attempt(Hooks.TAG, "App hooks: " + pkg, () -> AppHooks.install(pkg, loader));
+        if (SETTINGS.equals(name) && !settingsInstalled) {
+            try {
+                SettingsHook.install(loader);
+                settingsInstalled = true;
+            } catch (Throwable error) {
+                Log.e(Hooks.TAG, "Settings entry unavailable", error);
+            }
+        }
+        AppHooks.install(name, loader);
     }
-    @Override
-    public void onPackageReady(XposedModuleInterface.PackageReadyParam param) {
-        module = this;
-        WechatHooks.onPackageReady(this, param);
-        attempt("HyperControl.Passkey", "Passkey package hooks unavailable", () ->
-                PasskeyHooks.packages(this, param.getPackageName(), param.getClassLoader(), param.getApplicationInfo()));
+
+    @Override public void onPackageReady(PackageReadyParam param) {
+        mod = this;
+        String name = param.getPackageName();
+        try {
+            switch (name) {
+                case WECHAT -> WechatHooks.onPackageReady(param);
+                case SETTINGS, SECURITY, "com.xiaomi.scanner" ->
+                        PasskeyHooks.packages(this, name, param.getClassLoader(), param.getApplicationInfo());
+            }
+        } catch (Throwable error) {
+            Log.e(Hooks.TAG, "Package initialization failed: " + name, error);
+        }
     }
-    @Override
-    public void onSystemServerStarting(XposedModuleInterface.SystemServerStartingParam param) {
-        module = this;
+
+    @Override public void onSystemServerStarting(SystemServerStartingParam param) {
+        mod = this;
         ClassLoader loader = param.getClassLoader();
-        attempt("HyperControl.Passkey", "Passkey system hooks unavailable", () -> PasskeyHooks.server(this, loader));
-        Log.i("HyperControl.Core", "ENTRY system_server");
-        attempt("HyperControl.Core", "ENTRY core installation aborted", () -> Engine.install(loader));
-        attempt(Hooks.TAG, "FlagSecure installation failed", () -> FlagSecure.install(loader));
-        attempt("HyperControl.Volume", "ENTRY volume installation aborted", () -> SafeVolume.install(loader));
+        try {
+            PasskeyHooks.server(this, loader);
+        } catch (Throwable error) {
+            Log.e("HyperControl.Passkey", "System hooks unavailable", error);
+        }
+        try {
+            Engine.install(loader);
+        } catch (Throwable error) {
+            Log.e("HyperControl.Core", "Core installation aborted", error);
+        }
+        try {
+            FlagSecure.install(loader);
+        } catch (Throwable error) {
+            Log.e(Hooks.TAG, "FlagSecure installation failed", error);
+        }
     }
 
     public static final class AppHooks {
-        private static boolean attachInstalled, featuresAttempted;
-        private AppHooks() { }
-        public static synchronized void install(String pkg, ClassLoader loader) {
-            if (!Targets.isAppPage(pkg) || WECHAT.equals(pkg)) return;
-            if (!attachInstalled) attachInstalled = attempt(Hooks.TAG, "Application attach hook: " + pkg, () ->
-                Reflect.hook(Application.class.getDeclaredMethod("attach", Context.class), chain -> {
-                    Object result = chain.proceed();
-                    if (chain.getArg(0) instanceof Context context && pkg.equals(context.getPackageName())) {
-                        State.bind(context, pkg);
-                        if (XMS.equals(pkg)) {
-                            Object host = chain.getThisObject();
-                            XmsAuth.install(host instanceof Application app ? app.getClassLoader() : context.getClassLoader());
-                        }
-                        if (SECURITY.equals(pkg)) {
-                            Object host = chain.getThisObject();
-                            ClassLoader hostLoader = host instanceof Application app ? app.getClassLoader() : context.getClassLoader();
-                            attempt(Hooks.TAG, "Sidebar hook installation failed", () -> SecurityHooks.install(hostLoader));
-                            attempt(Hooks.TAG, "Clipboard hook installation failed", () -> SecurityCenterHooks.installClipboard(context, hostLoader));
-                        }
-                    }
-                    return result;
-                }));
+        private static boolean attachInstalled;
+        private static boolean featuresAttempted;
+
+        private AppHooks() {}
+
+        public static synchronized void install(String name, ClassLoader loader) {
+            if (!Targets.isAppPage(name) || WECHAT.equals(name)) return;
+            if (!attachInstalled) {
+                try {
+                    Method attach = Application.class.getDeclaredMethod("attach", Context.class);
+                    Reflect.hook(attach, chain -> afterAttach(name, chain));
+                    attachInstalled = true;
+                } catch (Throwable error) {
+                    Log.e(Hooks.TAG, "Cannot observe application attach: " + name, error);
+                }
+            }
             if (featuresAttempted) return;
             featuresAttempted = true;
-            attempt(Hooks.TAG, "App feature installation: " + pkg, () -> {
-                switch (pkg) {
+            try {
+                switch (name) {
                     case SETTINGS -> SettingsHooks.install(loader);
                     case SECURITY -> SecurityCenterHooks.install(loader);
                     case SYSTEM_UI -> SystemUiHooks.install(loader);
                     case POWER -> PowerHooks.install(loader);
                     case HTML -> HtmlHooks.install(loader);
                     case DOWNLOADS -> DownloadHooks.install(loader);
-                    default -> { }
                 }
-            });
+            } catch (Throwable error) {
+                Log.e(Hooks.TAG, "App features unavailable: " + name, error);
+            }
+        }
+
+        private static Object afterAttach(String name, Chain chain) throws Throwable {
+            Object result = chain.proceed();
+            if (!(chain.getArg(0) instanceof Context context) || !name.equals(context.getPackageName())) {
+                return result;
+            }
+            try {
+                State.bind(context, name);
+                if (MISHARE.equals(name)) {
+                    MiShareHooks.install(context);
+                } else if (XMS.equals(name) || SECURITY.equals(name)) {
+                    // Some hosts replace the default loader during attach.
+                    ClassLoader loader = chain.getThisObject() instanceof Application app
+                            ? app.getClassLoader() : context.getClassLoader();
+                    if (XMS.equals(name)) {
+                        XmsAuth.install(loader);
+                    } else {
+                        try {
+                            SecurityHooks.install(loader);
+                        } catch (Throwable error) {
+                            Log.e(Hooks.TAG, "Sidebar unavailable", error);
+                        }
+                        SecurityCenterHooks.clipH(context, loader);
+                    }
+                }
+            } catch (Throwable error) {
+                Log.e(Hooks.TAG, "Post-attach setup failed: " + name, error);
+            }
+            return result;
         }
     }
+
     public static final class Bindings {
-        private Bindings() { }
+        private Bindings() {}
+
         public static void hook(ClassLoader loader, String owner, String name, Class<?> result,
-                                XposedInterface.Hooker hooker, Class<?>... params) {
-            hook(loader, owner, name, result, XposedInterface.ExceptionMode.PROTECTIVE, hooker, params);
+                                Hooker hook, Class<?>... parameters) {
+            hook(loader, owner, name, result, ExceptionMode.PROTECTIVE, hook, parameters);
         }
+
         public static void hook(ClassLoader loader, String owner, String name, Class<?> result,
-                                XposedInterface.ExceptionMode mode, XposedInterface.Hooker hooker, Class<?>... params) {
-            Method method = Hooks.bySignature(loader, owner, name, params, result);
-            if (method != null) Reflect.attach(method, hooker, mode);
-            else Log.w(Hooks.TAG, "signature changed, skipped: " + owner + "#" + name);
+                                ExceptionMode mode, Hooker hook, Class<?>... parameters) {
+            Method method = Hooks.sig(loader, owner, name, parameters, result);
+            if (method != null) Reflect.linkH(method, hook, mode);
+            else Log.w(Hooks.TAG, "Signature changed, skipped: " + owner + "#" + name);
         }
-        public static XposedInterface.Hooker override(int feature, Object value) {
-            return chain -> State.enabled(feature) ? value : chain.proceed();
+
+        public static Hooker override(int slot, Object value) {
+            return chain -> State.enb(slot) ? value : chain.proceed();
         }
     }
+
     public static final class Hooks {
         public static final String TAG = "HyperControl";
-        private Hooks() { }
-        // Match name and arity only; callers needing overload safety use bySignature.
-        public static Method byNameCount(Class<?> owner, String name, int count) {
+        private Hooks() {}
+
+        public static Method byN(Class<?> owner, String name, int parameterCount) {
             if (owner == null) return null;
             for (Method method : owner.getDeclaredMethods()) {
-                if (name.equals(method.getName()) && method.getParameterTypes().length == count) {
+                if (method.getParameterCount() == parameterCount && name.equals(method.getName())) {
                     method.setAccessible(true);
                     return method;
                 }
             }
             return null;
         }
-        public static Method bySignature(ClassLoader loader, String owner, String name, Class<?>[] params, Class<?> result) {
+
+        public static Method sig(ClassLoader loader, String owner, String name,
+                                 Class<?>[] parameters, Class<?> result) {
             try {
-                Method method = loader.loadClass(owner).getDeclaredMethod(name, params);
+                Method method = loader.loadClass(owner).getDeclaredMethod(name, parameters);
                 if (method.getReturnType() != result) return null;
                 method.setAccessible(true);
                 return method;
-            } catch (Throwable ignored) { return null; }
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                return null;
+            }
         }
-        public static boolean install(Method method, XposedInterface.Hooker hooker) { return install(method, hooker, TAG); }
-        public static boolean install(Method method, XposedInterface.Hooker hooker, String tag) {
+
+        public static boolean install(Method method, Hooker hook) {
+            return install(method, hook, TAG);
+        }
+
+        public static boolean install(Method method, Hooker hook, String tag) {
             if (method == null) return false;
             try {
-                if (Entry.module != null) Entry.module.deoptimize(method);
-                Reflect.hook(method, hooker);
-                Log.i(tag, method.toString());
-                return true;
-            } catch (Throwable error) { Reflect.log(error); return false; }
+                if (mod != null) mod.deoptimize(method);
+                Reflect.hook(method, hook);
+            } catch (Throwable error) {
+                Reflect.log(error);
+                return false;
+            }
+            if (Log.isLoggable(tag, Log.DEBUG)) Log.d(tag, method.toString());
+            return true;
         }
     }
-    public static final class State {
-        public static final String MOBILE_TEXT = "hypercontrol_mobile_type_text";
-        // Stable feature slots; null entries must not be removed or renumbered.
-        private static final String[] KEYS = {
-            "hide_media_island", null, null, "power_dont_kill", "power_disable_cloud", // 0–4
-            "html_disable_cloud", "downloads_remove_xl", "hide_mobile_activity", // 5–7
-            "hide_wifi_activity", "hide_wifi_standard", "hide_mobile_type_on_wifi", null, // 8–11
-            "swap_mobile_wifi", "xms_auth_unlock", null, null, null, // 12–16
-            "wechat_pad", "wechat_auto_select_original", null, // 17–19
-            "wechat_disable_typing_status", "wechat_hide_sns_ads", null, // 20–22 (22 retired)
-            "security_sidebar_no_recommend", "disable_freeform_fullscreen_drag", // 23–24
-            "settings_disable_simplified_colormode", "securitycenter_clipboard_toast", // 25–26
-            "securitycenter_more_battery_info", // 27
-            "control_center_rounded_square" // 28 — append only
-        };
-        private static final class Snapshot {
-            final boolean[] flags;
-            final String mobileText;
-            Snapshot(boolean[] flags, String mobileText) { this.flags = flags; this.mobileText = mobileText; }
-        }
-        private static volatile Snapshot snapshot = new Snapshot(new boolean[KEYS.length], null);
-        private static final CopyOnWriteArraySet<Runnable> listeners = new CopyOnWriteArraySet<>();
-        private static ContentResolver resolver;
-        private static ContentObserver observer;
-        private static Handler main;
-        private static int[] boundFeatures;
-        private static String boundPackage;
 
-        public static synchronized void bind(Context context, String pkg) {
-            int[] features = switch (pkg) {
-                case SETTINGS -> new int[]{25};
-                case SYSTEM_UI -> new int[]{0, 7, 8, 9, 10, 12, 24, 28};
-                case POWER -> new int[]{3, 4};
-                case HTML -> new int[]{5};
-                case DOWNLOADS -> new int[]{6};
-                case SECURITY -> new int[]{23, 26, 27};
-                case XMS -> new int[]{13};
-                case WECHAT -> new int[]{17, 18, 20, 21};
+    /** Stable slot numbers are shared with existing settings and host callbacks. */
+    public static final class State {
+        public static final String P = "hypercontrol_";
+        public static final int CC_BLUR = 45;
+        // The top three bits notify text changes. Keep the original mobile type at bit 63.
+        public static final int SIM1_TXT = 61, SIM2_TXT = 62, TXT = 63;
+        private State() {}
+
+        public static String key(int slot) {
+            return switch (slot) {
+                case 0 -> "hide_media_island";
+                case 3 -> "power_dont_kill";
+                case 4 -> "power_disable_cloud";
+                case 5 -> "html_disable_cloud";
+                case 6 -> "downloads_remove_xl";
+                case 7 -> "hide_mobile_activity";
+                case 8 -> "hide_wifi_activity";
+                case 9 -> "hide_wifi_standard";
+                case 10 -> "hide_mobile_type_on_wifi";
+                case 12 -> "swap_mobile_wifi";
+                case 13 -> "xms_auth_unlock";
+                case 18 -> "wechat_auto_select_original";
+                case 20 -> "wechat_disable_typing_status";
+                case 21 -> "wechat_hide_sns_ads";
+                case 23 -> "security_sidebar_no_recommend";
+                case 24 -> "disable_freeform_fullscreen_drag";
+                case 25 -> "settings_disable_simplified_colormode";
+                case 26 -> "securitycenter_clipboard_toast";
+                case 27 -> "securitycenter_more_battery_info";
+                case 28 -> "control_center_rounded_square";
+                case 29 -> "mishare_keep_everyone_visible";
+                case 30 -> "mishare_open_with_mt";
+                case 31 -> "island_pull_down_stretch";
+                case 32 -> "media_super_island_unlock_whitelist";
+                case 33 -> "persistent_lockscreen_notifications";
+                case 34 -> "mishare_auto_accept";
+                case 35 -> "hide_non_data_sim_signal";
+                case 36 -> "separate_mobile_type";
+                case 37 -> "lowercase_5ga";
+                case 38 -> "control_center_battery_percent";
+                case 39 -> "control_center_carrier_rows";
+                case 40 -> "mishare_apk_with_mt";
+                case 41 -> "mishare_unlock_turbo";
+                case 42 -> "shade_show_hidden_icons";
+                case 43 -> "shade_disable_tail";
+                case 44 -> "control_center_shade_motion";
+                case CC_BLUR -> "control_center_blur_percent";
+                case SIM1_TXT -> "control_center_sim1_text";
+                case SIM2_TXT -> "control_center_sim2_text";
+                case TXT -> "mobile_type_text";
+                default -> throw new IllegalArgumentException("No setting for slot " + slot);
+            };
+        }
+
+        public static String cfg(String name) { return P.concat(name); }
+        public static void bind(Context context, String name) { LiveSettings.bind(context, name); }
+        public static void watch(LongConsumer callback) { LiveSettings.watch(callback); }
+        public static void on(int slot, Runnable callback) { LiveSettings.on(slot, callback); }
+        public static boolean enb(int slot) {
+            return slot >= 0 && slot < SIM1_TXT && (LiveSettings.current.flags & (1L << slot)) != 0;
+        }
+        public static int controlCenterBlur() { return LiveSettings.current.blurPercent; }
+        public static String simLabel(int slot) {
+            String text = switch (slot) {
+                case 0 -> LiveSettings.current.text(SIM1_TXT);
+                case 1 -> LiveSettings.current.text(SIM2_TXT);
                 default -> null;
             };
-            if (features == null) return;
-            if (pkg.equals(boundPackage) && observer != null) { reload(); return; }
-            if (resolver != null && observer != null) {
-                try { resolver.unregisterContentObserver(observer); }
-                catch (Throwable error) { Reflect.log(error); }
-            }
-            resolver = context.getContentResolver();
-            boundFeatures = features;
-            boundPackage = pkg;
-            main = new Handler(Looper.getMainLooper());
-            ContentObserver candidate = new ContentObserver(main) {
-                @Override public void onChange(boolean selfChange) { reload(); }
-                @Override public void onChange(boolean selfChange, Uri uri) { reload(); }
-            };
-            observer = null;
-            try {
-                // Register first, then read: a write racing with attach cannot be lost.
-                for (int feature : features) {
-                    resolver.registerContentObserver(Settings.Global.getUriFor(setting(KEYS[feature])), false, candidate);
-                }
-                if (SYSTEM_UI.equals(pkg)) {
-                    resolver.registerContentObserver(Settings.Global.getUriFor(MOBILE_TEXT), false, candidate);
-                }
-                observer = candidate;
-                Log.i(Hooks.TAG, "Live settings observing: " + pkg);
-            } catch (Throwable error) {
-                try { resolver.unregisterContentObserver(candidate); }
-                catch (Throwable ignored) { }
-                Log.w(Hooks.TAG, "Live settings observer unavailable: " + pkg, error);
-            }
-            reload();
+            return text == null || text.isBlank() ? "SIM" + (slot + 1) : text;
         }
-        private static synchronized void reload() {
-            if (resolver == null || boundFeatures == null) return;
-            Snapshot before = snapshot;
-            boolean[] loaded = before.flags.clone();
-            String text = before.mobileText;
-            for (int feature : boundFeatures) {
-                try { loaded[feature] = Settings.Global.getInt(resolver, setting(KEYS[feature]), 0) == 1; }
-                catch (Throwable error) { Reflect.log(error); }
-            }
-            if (SYSTEM_UI.equals(boundPackage)) {
-                try { text = Settings.Global.getString(resolver, MOBILE_TEXT); }
-                catch (Throwable error) { Reflect.log(error); }
-            }
-            if (Arrays.equals(before.flags, loaded) && TextUtils.equals(before.mobileText, text)) return;
-            snapshot = new Snapshot(loaded, text);
-            StringBuilder changed = new StringBuilder();
-            for (int feature : boundFeatures) {
-                if (before.flags[feature] != loaded[feature]) {
-                    if (changed.length() > 0) changed.append(',');
-                    changed.append(feature).append('=').append(loaded[feature] ? 1 : 0);
-                }
-            }
-            if (!TextUtils.equals(before.mobileText, text)) changed.append(" text");
-            Log.i(Hooks.TAG, "Live settings updated: " + boundPackage + " [" + changed + "]");
-            main.post(() -> {
-                for (Runnable listener : listeners) {
-                    try { listener.run(); }
-                    catch (Throwable error) { Log.w(Hooks.TAG, "Live refresh failed", error); }
-                }
-            });
-        }
-        /** Callbacks run on the host main thread; keep them short and retain no Activity strongly. */
-        public static void addListener(Runnable listener) { listeners.add(listener); }
-        public static void removeListener(Runnable listener) { listeners.remove(listener); }
-        public static String customMobileText() {
-            String text = snapshot.mobileText;
+        public static String mobTxt() {
+            String text = LiveSettings.current.text(TXT);
             return TextUtils.isEmpty(text) ? null : text;
         }
-        public static boolean enabled(int index) {
-            return index >= 0 && index < KEYS.length && snapshot.flags[index];
-        }
-        public static String key(int index) {
-            String key = KEYS[index];
-            if (key == null) throw new IllegalArgumentException("No setting for slot " + index);
-            return key;
-        }
-        public static String setting(String name) { return "hypercontrol_".concat(name); }
-        public static int signalMask() {
-            boolean[] current = snapshot.flags;
-            return (current[7] ? 1 : 0) | (current[8] ? 2 : 0) | (current[9] ? 4 : 0);
-        }
     }
+
     public static final class Keys {
-        private static final String[] names = "downgrade|bypass_digest|bypass_exact_sig_match|bypass_shared_user|bypass_verification|use_previous_signatures|disable_verification_agent|bypass_block|allow_hidden_apis_for_system_apps|bypass_resource_arsc_restrictions".split("\\|");
+        private static final String[] NAMES = {
+                "downgrade", "bypass_digest", "bypass_exact_sig_match", "bypass_shared_user",
+                "bypass_verification", "use_previous_signatures", "disable_verification_agent",
+                "bypass_block", "allow_hidden_apis_for_system_apps", "bypass_resource_arsc_restrictions"
+        };
+        private Keys() {}
         public static String key(int index) { return "system_framework_n_".concat(name(index)); }
-        public static String name(int index) { return names[index]; }
+        public static String name(int index) { return NAMES[index]; }
     }
+
     public static final class Targets {
         public static final String FRAMEWORK = "android";
         public static final String SETTINGS = "com.android.settings";
@@ -285,13 +331,14 @@ public final class Entry extends XposedModule {
         public static final String SECURITY = "com.miui.securitycenter";
         public static final String XMS = "com.xiaomi.xmsf";
         public static final String WECHAT = "com.tencent.mm";
-        static boolean isAppPage(String target) {
-            return target != null && switch (target) {
-                case SETTINGS, SYSTEM_UI, POWER, HTML, DOWNLOADS, SECURITY, XMS, WECHAT -> true;
-                default -> false;
-            };
+        public static final String MISHARE = "com.miui.mishare.connectivity";
+        static final List<String> APPS = List.of(FRAMEWORK, SETTINGS, SYSTEM_UI, POWER,
+                HTML, DOWNLOADS, SECURITY, XMS, WECHAT, MISHARE);
+        private Targets() {}
+        static boolean isAppPage(String name) { return canRun(name) && !FRAMEWORK.equals(name); }
+        static boolean canRun(String name) {
+            if (SYSTEM_UI.equals(name)) return android.os.Build.VERSION.INCREMENTAL.startsWith("OS4.");
+            return name != null && APPS.contains(name);
         }
-        static boolean canRestart(String target) { return FRAMEWORK.equals(target) || isAppPage(target); }
-        private Targets() { }
     }
 }

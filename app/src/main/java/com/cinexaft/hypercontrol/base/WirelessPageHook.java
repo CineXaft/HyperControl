@@ -1,110 +1,140 @@
 package com.cinexaft.hypercontrol.base;
 
 import android.app.Activity;
+import android.content.Context;
 import android.os.Bundle;
 import android.os.UserManager;
 import android.util.Log;
+
 import java.lang.reflect.Method;
 
-/** Exempts only selected module-launched native pages from MIUI's developer-master exit. */
+import io.github.libxposed.api.XposedInterface.Chain;
+
 public final class WirelessPageHook {
-    // Routing metadata, not an authorization token. Policy is independently checked below.
     public static final String ARGUMENT = "com.cinexaft.hypercontrol.WIRELESS_PAGE";
     public static final String USB_ARGUMENT = "com.cinexaft.hypercontrol.USB_DEFAULT_PAGE";
-    public static final String USB_DESTINATION = "com.android.settings.connecteddevice.usb.UsbDefaultFragment";
-    private static final String TAG = "HyperControl.Debug";
-    private static final String DEVELOPMENT = "com.android.settings.development.";
+    public static final String USB_DESTINATION =
+            "com.android.settings.connecteddevice.usb.UsbDefaultFragment";
 
-    private WirelessPageHook() { }
+    private static final String TAG = "HyperControl.Debug";
+    private static final String DEVELOPMENT_PACKAGE = "com.android.settings.development.";
+
+    private WirelessPageHook() {}
 
     static void install(ClassLoader loader) {
         try {
-            Class<?> fragment = loader.loadClass("androidx.fragment.app.Fragment");
-            Class<?> manager = loader.loadClass("androidx.fragment.app.FragmentManager");
-            Class<?> settings = loader.loadClass("com.android.settings.SettingsActivity");
-            Method arguments = fragment.getMethod("getArguments");
-            Method activity = fragment.getMethod("getActivity");
-            Method resumed = loader.loadClass(DEVELOPMENT + "DeveloperOptionsActivityLifecycle$1")
-                    .getDeclaredMethod("onFragmentResumed", manager, fragment);
-            if (resumed.getReturnType() != void.class) throw new NoSuchMethodException("onFragmentResumed return type");
-            // This ROM callback only checks the developer master and pops/finishes the page.
-            // Never hook Activity.finish() or replace the global developer-enabled predicate.
-            if (!Entry.Hooks.install(resumed, chain -> {
-                Object page = chain.getArg(1);
-                boolean exempt = false;
-                try {
-                    if (chain.getArg(0) != null && page != null && isAllowedPage(page.getClass().getName())) {
-                        Bundle args = (Bundle) arguments.invoke(page);
-                        Object host = activity.invoke(page);
-                        String marker = USB_DESTINATION.equals(page.getClass().getName()) ? USB_ARGUMENT : ARGUMENT;
-                        if (args != null && args.getBoolean(marker, false)
-                                && settings.isInstance(host) && host instanceof Activity context
-                                && Entry.Targets.SETTINGS.equals(context.getPackageName())) {
-                            UserManager users = context.getSystemService(UserManager.class);
-                            exempt = users != null && users.isSystemUser() && users.isAdminUser()
-                                    && !users.hasUserRestriction(UserManager.DISALLOW_DEBUGGING_FEATURES);
-                        }
-                    }
-                } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-                    Log.w(TAG, "Cannot verify native debug page policy; retain native behavior", error);
+            Class<?> fragmentClass = loader.loadClass("androidx.fragment.app.Fragment");
+            Class<?> fragmentManagerClass = loader.loadClass("androidx.fragment.app.FragmentManager");
+            Class<?> settingsActivityClass = loader.loadClass("com.android.settings.SettingsActivity");
+            Method getArguments = fragmentClass.getMethod("getArguments");
+            Method getActivity = fragmentClass.getMethod("getActivity");
+            Method onFragmentResumed = loader
+                    .loadClass(DEVELOPMENT_PACKAGE + "DeveloperOptionsActivityLifecycle$1")
+                    .getDeclaredMethod("onFragmentResumed", fragmentManagerClass, fragmentClass);
+
+            if (onFragmentResumed.getReturnType() != void.class) {
+                throw new NoSuchMethodException("onFragmentResumed return type");
+            }
+
+            boolean lifecycleHooked = Entry.Hooks.install(onFragmentResumed, chain -> {
+                if (shouldSuppressResume(chain, getArguments, getActivity, settingsActivityClass)) {
+                    return null;
                 }
-                // All unrelated pages, missing arguments, and denied/unknown policies retain the callback.
-                return exempt ? null : chain.proceed();
-            }, TAG)) {
+                return chain.proceed();
+            }, TAG);
+            if (!lifecycleHooked) {
                 Log.w(TAG, "Native debug page compatibility hook unavailable");
                 return;
             }
-            installDetailsPropagation(loader, arguments);
+
+            installWirelessDetailsHooks(loader, getArguments);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            // Optional compatibility must not break the module's main Settings entry.
             Log.w(TAG, "Native developer lifecycle callback unavailable", error);
         }
     }
 
-    private static void installDetailsPropagation(ClassLoader loader, Method arguments) {
-        for (String name : new String[]{"WirelessDebuggingFragment", "AdbWirelessDebuggingFragment"}) {
-            try {
-                Class<?> preference = loader.loadClass(DEVELOPMENT + "AdbPairedDevicePreference");
-                Method extras = preference.getMethod("getExtras");
-                Method launch = loader.loadClass(DEVELOPMENT + name)
-                        .getDeclaredMethod("launchPairedDeviceDetailsFragment", preference);
-                Entry.Hooks.install(launch, chain -> {
-                    Bundle inherited = null;
-                    try {
-                        Object page = chain.getThisObject();
-                        Bundle args = (Bundle) arguments.invoke(page);
-                        if (isWirelessPage(page.getClass().getName()) && args != null && args.getBoolean(ARGUMENT, false)) {
-                            Bundle target = (Bundle) extras.invoke(chain.getArg(0));
-                            if (target != null && !target.containsKey(ARGUMENT)) {
-                                inherited = target;
-                                target.putBoolean(ARGUMENT, true);
-                            }
-                        }
-                    } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-                        Log.w(TAG, "Cannot propagate wireless details arguments", error);
-                    }
-                    try {
-                        // Keep native device extras, result listener and authorization untouched.
-                        return chain.proceed();
-                    } finally {
-                        // startActivity transmits the Bundle synchronously; don't mark the reused preference.
-                        if (inherited != null) inherited.remove(ARGUMENT);
-                    }
-                }, TAG);
-            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-                Log.d(TAG, "Wireless details route unavailable: " + name);
+    private static boolean shouldSuppressResume(Chain chain, Method getArguments,
+                                               Method getActivity, Class<?> settingsActivityClass) {
+        Object fragment = chain.getArg(1);
+        if (chain.getArg(0) == null || fragment == null || !isProtectedDebugPage(
+                fragment.getClass().getName())) {
+            return false;
+        }
+
+        try {
+            Bundle arguments = (Bundle) getArguments.invoke(fragment);
+            Object host = getActivity.invoke(fragment);
+            String argumentKey = USB_DESTINATION.equals(fragment.getClass().getName())
+                    ? USB_ARGUMENT : ARGUMENT;
+            if (arguments == null || !arguments.getBoolean(argumentKey, false)
+                    || !(host instanceof Activity activity)
+                    || !settingsActivityClass.isInstance(host)
+                    || !Entry.Targets.SETTINGS.equals(activity.getPackageName())) {
+                return false;
             }
+
+            Context context = activity;
+            UserManager userManager = context.getSystemService(UserManager.class);
+            return userManager != null && userManager.isSystemUser() && userManager.isAdminUser()
+                    && !userManager.hasUserRestriction(UserManager.DISALLOW_DEBUGGING_FEATURES);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            Log.w(TAG, "Cannot verify native debug page policy; retain native behavior", error);
+            return false;
         }
     }
 
-    private static boolean isAllowedPage(String name) {
-        return isWirelessPage(name) || (DEVELOPMENT + "AdbDeviceDetailsFragment").equals(name)
-                || USB_DESTINATION.equals(name);
+    private static void installWirelessDetailsHooks(ClassLoader loader, Method getArguments) {
+        String[] fragmentNames = {"WirelessDebuggingFragment", "AdbWirelessDebuggingFragment"};
+        for (String fragmentName : fragmentNames) {
+            installWirelessDetailsHook(loader, getArguments, fragmentName);
+        }
     }
 
-    private static boolean isWirelessPage(String name) {
-        return (DEVELOPMENT + "WirelessDebuggingFragment").equals(name)
-                || (DEVELOPMENT + "AdbWirelessDebuggingFragment").equals(name);
+    private static void installWirelessDetailsHook(ClassLoader loader, Method getArguments,
+                                                   String fragmentName) {
+        try {
+            Class<?> pairedDevicePreference = loader
+                    .loadClass(DEVELOPMENT_PACKAGE + "AdbPairedDevicePreference");
+            Method getExtras = pairedDevicePreference.getMethod("getExtras");
+            Method launchDetails = loader.loadClass(DEVELOPMENT_PACKAGE + fragmentName)
+                    .getDeclaredMethod("launchPairedDeviceDetailsFragment", pairedDevicePreference);
+
+            Entry.Hooks.install(launchDetails, chain -> {
+                Bundle temporaryArguments = null;
+                try {
+                    Object fragment = chain.getThisObject();
+                    Bundle arguments = (Bundle) getArguments.invoke(fragment);
+                    if (isWirelessFragment(fragment.getClass().getName())
+                            && arguments != null && arguments.getBoolean(ARGUMENT, false)) {
+                        Bundle extras = (Bundle) getExtras.invoke(chain.getArg(0));
+                        if (extras != null && !extras.containsKey(ARGUMENT)) {
+                            temporaryArguments = extras;
+                            extras.putBoolean(ARGUMENT, true);
+                        }
+                    }
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                    Log.w(TAG, "Cannot propagate wireless details arguments", error);
+                }
+
+                try {
+                    return chain.proceed();
+                } finally {
+                    if (temporaryArguments != null) temporaryArguments.remove(ARGUMENT);
+                }
+            }, TAG);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            Log.d(TAG, "Wireless details route unavailable: " + fragmentName);
+        }
+    }
+
+    private static boolean isProtectedDebugPage(String className) {
+        return isWirelessFragment(className)
+                || (DEVELOPMENT_PACKAGE + "AdbDeviceDetailsFragment").equals(className)
+                || USB_DESTINATION.equals(className);
+    }
+
+    private static boolean isWirelessFragment(String className) {
+        return (DEVELOPMENT_PACKAGE + "WirelessDebuggingFragment").equals(className)
+                || (DEVELOPMENT_PACKAGE + "AdbWirelessDebuggingFragment").equals(className);
     }
 }
-

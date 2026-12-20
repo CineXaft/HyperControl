@@ -12,334 +12,448 @@ import android.text.format.DateFormat
 import android.util.Log
 import com.cinexaft.hypercontrol.base.Entry.Hooks
 import com.cinexaft.hypercontrol.base.Entry.State
+import io.github.libxposed.api.XposedInterface.Chain
 import java.io.File
 import java.lang.ref.WeakReference
-import java.lang.reflect.Method
+import java.lang.reflect.Field
 import java.lang.reflect.Modifier
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
 import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.IdentityHashMap
 import java.util.Locale
+import java.util.concurrent.Executors
+import kotlin.math.abs
 
-/** Battery protection page: keeps the native info rows, fills their values and adds capacity rows. */
 object SecurityBatteryInfo {
     private const val TAG = "HyperControl.SecurityCenter"
-    private const val FEATURE = 27
-    private const val FRAGMENT = "com.miui.powercenter.nightcharge.ChargeProtectFragment"
+    private const val MORE_BATTERY_INFO = 27
     private const val CATEGORY = "preference_key_category_battery_info"
-    private const val DESIGN = "reference_battery_design_capacity"
-    private const val FULL = "reference_battery_full_capacity"
-    private const val TEMP = "reference_current_temp"
-    private const val CYCLE = "reference_cycle_count"
-    private const val MADE = "reference_production_date"
-    private const val FIRST = "reference_first_use_date"
-    private const val EMPTY = "--"
-    private val KEEP = setOf("reference_battery_health", TEMP, "reference_toady_charge_time", CYCLE, MADE, FIRST, DESIGN, FULL)
-    private const val POWER = "/sys/class/power_supply/"
-    private val main = Handler(Looper.getMainLooper())
-    private val work = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "HC-Battery").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
-    }
-    private val pages = mutableListOf<Page>()
-    private val creating = ThreadLocal<Page>()
-    private val mutating = ThreadLocal<Boolean>()
-    private var attempted = false
-    @Volatile private var installed = false
-    private var lastEnabled = false
+    private const val UPDATE_ROWS = 1
+    private const val UPDATE_HEALTH = 2
+    private const val UNKNOWN = "--"
 
-    // The fragment itself is never retained by the process-wide listener. Removed native preferences
-    // must stay alive to support OFF -> ON; release them explicitly in the native onDestroy hook.
-    private class Page(fragment: Any) {
-        val fragment = WeakReference(fragment)
-        val rows = linkedMapOf<String, Row>()
-        val generation = AtomicInteger()
-        var enhanced = false
-        var destroyed = false
+    private enum class Item(val key: String) {
+        TEMPERATURE("reference_current_temp"),
+        CYCLES("reference_cycle_count"),
+        MANUFACTURED("reference_production_date"),
+        FIRST_USE("reference_first_use_date"),
+        DESIGN_CAPACITY("reference_battery_design_capacity"),
+        FULL_CAPACITY("reference_battery_full_capacity"),
+        HEALTH("reference_battery_health"),
+        // The spelling is part of the host's preference key.
+        CHARGE_TIME("reference_toady_charge_time")
     }
 
-    private class Row(val preference: Any, val parent: Any?, val injected: Boolean = false) {
-        var removedByHost = false
-        var text: Any? = null
-        var visible = true
+    private val items = Item.values()
+    private val byKey = items.associateBy { it.key }
+    private val pages = IdentityHashMap<Handler, Page>()
+    private lateinit var host: Host
+
+    /** All lookups here use the host loader. Neither ROM shares our preference classes. */
+    private class Host(loader: ClassLoader) {
+        val fragment = loader.loadClass("com.miui.powercenter.nightcharge.ChargeProtectFragment")
+        private val preference = loader.loadClass("androidx.preference.Preference")
+        val group = loader.loadClass("androidx.preference.PreferenceGroup")
+        val text = loader.loadClass("miuix.preference.TextPreference")
+        val preferenceFields = ArrayList<Field>()
+        val handler: Field
+
+        init {
+            var handlerField: Field? = null
+            for (field in fragment.declaredFields) {
+                if (Modifier.isStatic(field.modifiers)) continue
+                val type = field.type
+                if (preference.isAssignableFrom(type)) {
+                    field.isAccessible = true
+                    preferenceFields.add(field)
+                } else if (type != Handler::class.java && Handler::class.java.isAssignableFrom(type)) {
+                    check(handlerField == null) { "Ambiguous battery page handler" }
+                    handlerField = field
+                }
+            }
+            handler = checkNotNull(handlerField) { "Missing battery page handler" }
+            handler.isAccessible = true
+        }
+
+        val key = preference.getMethod("getKey")
+        val parent = preference.getMethod("getParent")
+        val context = preference.getMethod("getContext")
+        val isVisible = preference.getMethod("isVisible")
+        val setVisible = preference.getMethod("setVisible", Boolean::class.javaPrimitiveType)
+        val getText = text.getMethod("getText")
+        val provider = text.getMethod("getTextProvider")
+        val setText = text.getMethod("setText", String::class.java)
+        val find = group.getMethod("findPreference", CharSequence::class.java)
+        val add = group.getMethod("addPreference", preference)
+        val remove = group.getMethod("removePreference", preference)
+
+        private val constructor = text.getConstructor(Context::class.java)
+        private val setTitle = preference.getMethod("setTitle", CharSequence::class.java)
+        private val setKey = preference.getMethod("setKey", String::class.java)
+        private val setClickable = text.getMethod("setClickable", Boolean::class.javaPrimitiveType)
+        private val setOrder = preference.getMethod("setOrder", Int::class.javaPrimitiveType)
+
+        fun capacityRow(context: Context, item: Item, chinese: Boolean): Row {
+            val design = item == Item.DESIGN_CAPACITY
+            val title = if (design) {
+                if (chinese) "设计容量" else "Design capacity"
+            } else {
+                if (chinese) "满充容量" else "Full-charge capacity"
+            }
+            val row = constructor.newInstance(context)
+            setKey.invoke(row, item.key)
+            setClickable.invoke(row, false)
+            setOrder.invoke(row, if (design) Int.MAX_VALUE - 2 else Int.MAX_VALUE - 1)
+            setTitle.invoke(row, title)
+            return Row(row, created = true)
+        }
     }
 
     @JvmStatic
     @Synchronized
     fun install(loader: ClassLoader) {
-        if (attempted) return
-        attempted = true
-        val pref = loader.loadClass("androidx.preference.Preference")
-        val group = loader.loadClass("androidx.preference.PreferenceGroup")
-        val fragment = loader.loadClass(FRAGMENT)
-        val createPreferences = fragment.getDeclaredMethod("onCreatePreferences", Bundle::class.java, String::class.java)
-        val removePreference = group.getDeclaredMethod("removePreference", pref)
-        val destroy = method(fragment, "onDestroy", 0) ?: return
-        // No preserved rows or listener without a proven cleanup lifecycle.
-        if (!Hooks.install(destroy) { chain ->
-                val owner = chain.thisObject
-                try { chain.proceed() }
-                finally {
-                    onMain {
-                        snapshotPages().filter { it.fragment.get() === owner }.forEach { forget(it) }
-                    }
-                }
-            }) return
-        if (!Hooks.install(createPreferences) createHook@ { chain ->
-                if (!installed) return@createHook chain.proceed()
-                val owner = chain.thisObject ?: return@createHook chain.proceed()
-                val page = Page(owner)
-                synchronized(pages) {
-                    pages.filter { it.fragment.get() === owner }.toList().forEach { forget(it) }
-                    pages.add(page)
-                }
-                val previous = creating.get()
-                creating.set(page)
-                val result = try { chain.proceed() }
-                catch (error: Throwable) { forget(page); throw error }
-                finally { if (previous == null) creating.remove() else creating.set(previous) }
+        if (::host.isInitialized) return
+        val api = Host(loader)
+        val create = api.fragment.getDeclaredMethod("onCreatePreferences", Bundle::class.java, String::class.java)
+        val destroy = api.fragment.getDeclaredMethod("onDestroy")
+        val message = api.handler.type.getDeclaredMethod("handleMessage", Message::class.java)
+        host = api
+        // No page can be registered until both cleanup and native updates are hooked.
+        if (!Hooks.install(destroy, ::onDestroy)) return
+        if (!Hooks.install(message, ::onMessage)) return
+        if (!Hooks.install(create, ::onCreate)) return
+        State.on(MORE_BATTERY_INFO) {
+            val enabled = State.enb(MORE_BATTERY_INFO)
+            for (page in pages.values.toList()) {
                 safely {
-                    capture(page)
-                    if (State.enabled(FEATURE)) enhance(page)
-                }
-                result
-            }) return
-        // Record removals in both modes: toggling ON can restore rows already removed by native code,
-        // while toggling OFF replays exactly the native removals rather than leaving extra rows visible.
-        if (!Hooks.install(removePreference) removeHook@ { chain ->
-                val parent = chain.thisObject
-                val preference = chain.getArg(0)
-                val key = preference?.let { call(it, "getKey") as? String }
-                if (mutating.get() == true || parent == null || preference == null ||
-                    key == null || (key !in KEEP && key != CATEGORY)) return@removeHook chain.proceed()
-                val page = creating.get() ?: snapshotPages().singleOrNull { candidate ->
-                    candidate.rows.values.any { it.preference === preference || it.preference === parent }
-                }
-                if (page == null) return@removeHook chain.proceed()
-                safely {
-                    val row = page.rows.getOrPut(key) { Row(preference, parent).also { remember(it) } }
-                    if (!row.injected) row.removedByHost = true
-                }
-                if (State.enabled(FEATURE)) false else chain.proceed()
-            }) return
-        installed = true
-        Log.i(TAG, "battery live restore revision 2 installed")
-        lastEnabled = State.enabled(FEATURE)
-        State.addListener {
-            val enabled = State.enabled(FEATURE)
-            if (enabled != lastEnabled) {
-                lastEnabled = enabled
-                snapshotPages().forEach { page ->
-                    safely { if (enabled) enhance(page) else restore(page, removePreserved = true) }
+                    if (enabled) page.enable() else page.restore()
                 }
             }
         }
-        // Associate a refresh message with its actual fragment, not a global "last opened" page.
-        val handlerFields = fragment.declaredFields.filter {
-            !Modifier.isStatic(it.modifiers) && it.type != Handler::class.java && Handler::class.java.isAssignableFrom(it.type)
+    }
+
+    private fun onCreate(chain: Chain): Any? {
+        val fragment = chain.thisObject ?: return chain.proceed()
+        discard(fragment, rebuilding = true)
+        val result = chain.proceed()
+        safely {
+            val page = discoverPage(fragment) ?: return@safely
+            val previous = pages.put(page.handler, page)
+            if (previous != null) previous.generation++
+            if (State.enb(MORE_BATTERY_INFO)) page.enable()
         }
-        val handleMessage = handlerFields.mapNotNull {
-            runCatching { it.type.getDeclaredMethod("handleMessage", Message::class.java) }.getOrNull()
-        }.distinct().singleOrNull()
-        if (handleMessage == null) Log.w(TAG, "battery refresh handler not found")
-        else Hooks.install(handleMessage) { chain ->
-            val targets = if ((chain.getArg(0) as? Message)?.what == 1) snapshotPages().filter { page ->
-                val owner = page.fragment.get()
-                owner != null && handlerFields.any { field ->
-                    runCatching { field.isAccessible = true; field.get(owner) === chain.thisObject }.getOrDefault(false)
+        return result
+    }
+
+    private fun discoverPage(fragment: Any): Page? {
+        val handler = host.handler.get(fragment) as? Handler ?: return null
+        var category: Any? = null
+        val rows = arrayOfNulls<Row>(items.size)
+        for (field in host.preferenceFields) {
+            val preference = field.get(fragment) ?: continue
+            if (host.group.isInstance(preference)) {
+                if (host.key.invoke(preference) == CATEGORY) category = preference
+            } else if (host.text.isInstance(preference)) {
+                val key = host.key.invoke(preference) as? String ?: continue
+                val item = byKey[key] ?: continue
+                if (rows[item.ordinal] != null) return null
+                rows[item.ordinal] = Row(preference)
+            }
+        }
+        val group = category ?: return null
+        if (host.parent.invoke(group) == null) return null
+        if (rows[Item.TEMPERATURE.ordinal] == null || rows[Item.CYCLES.ordinal] == null) return null
+        val context = host.context.invoke(group) as Context
+        return Page(fragment, handler, group, rows, context)
+    }
+
+    private fun onDestroy(chain: Chain): Any? {
+        try {
+            return chain.proceed()
+        } finally {
+            discard(chain.thisObject)
+        }
+    }
+
+    private fun discard(fragment: Any?, rebuilding: Boolean = false) {
+        val iterator = pages.values.iterator()
+        var previous: Page? = null
+        while (iterator.hasNext()) {
+            val page = iterator.next()
+            val owner = page.fragment.get()
+            if (owner == null || owner === fragment) {
+                page.generation++
+                iterator.remove()
+                if (rebuilding && owner != null) previous = page
+            }
+        }
+        previous?.let { safely { it.restore() } }
+    }
+
+    private fun onMessage(chain: Chain): Any? {
+        val what = (chain.getArg(0) as? Message)?.what
+        if (what != UPDATE_ROWS && what != UPDATE_HEALTH) return chain.proceed()
+        val handler = chain.thisObject as? Handler ?: return chain.proceed()
+        val page = pages[handler] ?: return chain.proceed()
+        if (!page.active) return chain.proceed()
+
+        // Give the host back the original membership before it decides which rows to remove.
+        // A health-only update must leave both the other rows and their pending sample intact.
+        safely {
+            if (what == UPDATE_ROWS) page.restore() else page.health?.detach(page.category)
+        }
+        val result = chain.proceed()
+        if (pages[handler] === page && State.enb(MORE_BATTERY_INFO)) {
+            safely {
+                if (what == UPDATE_ROWS) page.enable()
+                else if (page.active) page.health?.attach(page.category, Item.HEALTH)
+            }
+        }
+        return result
+    }
+
+    /** Only the UI thread reads or mutates preferences. Workers can check the generation. */
+    private class Page(
+        owner: Any,
+        val handler: Handler,
+        val category: Any,
+        val rows: Array<Row?>,
+        private val context: Context
+    ) {
+        val fragment = WeakReference(owner)
+        val health get() = rows[Item.HEALTH.ordinal]
+        @Volatile var generation = 0
+        var active = false
+            private set
+
+        fun enable() {
+            if (active) return
+            active = true
+            val locale = Locale.getDefault()
+            for (item in items) {
+                safely {
+                    val capacity = item == Item.DESIGN_CAPACITY || item == Item.FULL_CAPACITY
+                    val row = if (capacity) capacityRow(item, locale.language == "zh") else rows[item.ordinal]
+                    if (row == null || !row.attach(category, item, capacity)) return@safely
+                    if (item != Item.HEALTH && item != Item.CHARGE_TIME) row.capture()
                 }
-            } else emptyList()
-            // Let native code update native values, never snapshot our own text as the OFF baseline.
-            targets.forEach { page -> safely { restore(page, removePreserved = false) } }
-            val result = chain.proceed()
-            targets.forEach { page -> safely { capture(page); if (State.enabled(FEATURE)) enhance(page) } }
-            result
+            }
+            val application = context.applicationContext ?: context
+            Sampler.request(WeakReference(this), ++generation, application, locale)
+        }
+
+        private fun capacityRow(item: Item, chinese: Boolean): Row? {
+            val existing = host.find.invoke(category, item.key)
+            val previous = rows[item.ordinal]
+            if (existing != null) {
+                if (!host.text.isInstance(existing)) return null
+                if (previous?.preference === existing) return previous
+                return Row(existing).also { rows[item.ordinal] = it }
+            }
+            return previous ?: host.capacityRow(context, item, chinese).also { rows[item.ordinal] = it }
+        }
+
+        fun restore() {
+            if (!active) return
+            generation++
+            active = false
+            for (row in rows) {
+                if (row == null) continue
+                row.restore()
+                safely { row.detach(category) }
+            }
+        }
+
+        fun render(values: Array<String?>) {
+            for (index in values.indices) {
+                safely { rows[index]?.render(category, values[index]) }
+            }
         }
     }
 
-    private fun snapshotPages(): List<Page> = synchronized(pages) {
-        pages.removeAll { it.destroyed || it.fragment.get() == null }
-        pages.toList()
+    private class Row(val preference: Any, private val created: Boolean = false) {
+        private var attachedByModule = false
+        private var editable = false
+        private var originalText: String? = null
+        private var originalVisibility = false
+        private var writtenText: String? = null
+        private var changedVisibility = false
+
+        fun attach(category: Any, item: Item, checkedKey: Boolean = false): Boolean {
+            val parent = host.parent.invoke(preference)
+            if (parent != null) return parent === category
+            if (!checkedKey && host.find.invoke(category, item.key) != null) return false
+            host.add.invoke(category, preference)
+            attachedByModule = host.parent.invoke(preference) === category
+            return attachedByModule
+        }
+
+        fun detach(category: Any) {
+            if (!attachedByModule) return
+            if (host.parent.invoke(preference) === category) host.remove.invoke(category, preference)
+            attachedByModule = false
+        }
+
+        fun capture() {
+            if (host.provider.invoke(preference) != null) return
+            val value = host.getText.invoke(preference)
+            if (value != null && value !is String) return
+            originalVisibility = host.isVisible.invoke(preference) == true
+            editable = true
+        }
+
+        fun render(category: Any, value: String?) {
+            if (!editable || host.parent.invoke(preference) !== category) return
+            if (host.provider.invoke(preference) != null) return
+            val visible = value != null
+            if (visible != originalVisibility && host.isVisible.invoke(preference) == originalVisibility) {
+                host.setVisible.invoke(preference, visible)
+                changedVisibility = true
+            }
+            if (value == null || host.provider.invoke(preference) != null) return
+            val nativeText = host.getText.invoke(preference)
+            if (nativeText != null && nativeText !is String) return
+            if (value == nativeText) return
+            originalText = nativeText as String?
+            host.setText.invoke(preference, value)
+            writtenText = value
+        }
+
+        fun restore() {
+            if (!editable) return
+            editable = false
+            // A native asynchronous update owns its new value even if the module wrote first.
+            if (!created && writtenText != null) safely {
+                if (host.provider.invoke(preference) == null && host.getText.invoke(preference) == writtenText) {
+                    host.setText.invoke(preference, originalText)
+                }
+            }
+            if (!created && changedVisibility) safely {
+                if (host.isVisible.invoke(preference) != originalVisibility) {
+                    host.setVisible.invoke(preference, originalVisibility)
+                }
+            }
+            writtenText = null
+            originalText = null
+            changedVisibility = false
+        }
     }
 
-    private fun forget(page: Page) {
-        page.destroyed = true
-        page.generation.incrementAndGet()
-        page.rows.clear()
-        synchronized(pages) { pages.remove(page) }
-    }
+    private object Sampler {
+        private val main = Handler(Looper.getMainLooper())
+        private val worker = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "HC-Battery").apply {
+                isDaemon = true
+                priority = Thread.MIN_PRIORITY
+            }
+        }
+        private val batteryChanged = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        private val supplyDirectories = arrayOf("/sys/class/power_supply/battery", "/sys/class/power_supply/bms")
 
-    private fun onMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post { block() }
+        fun request(target: WeakReference<Page>, generation: Int, context: Context, locale: Locale) {
+            worker.execute {
+                if (target.get()?.generation != generation || !State.enb(MORE_BATTERY_INFO)) return@execute
+                safely {
+                    val values = sample(context, locale)
+                    main.post {
+                        val page = target.get() ?: return@post
+                        if (page.generation == generation && page.active && State.enb(MORE_BATTERY_INFO)) {
+                            page.render(values)
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun sample(context: Context, locale: Locale): Array<String?> {
+            val values = arrayOfNulls<String>(Item.HEALTH.ordinal)
+            values[Item.TEMPERATURE.ordinal] = temperature(context, locale) ?: UNKNOWN
+            values[Item.CYCLES.ordinal] = cycles(context, locale.language == "zh") ?: UNKNOWN
+            val dates = BatteryDates(context, locale)
+            values[Item.MANUFACTURED.ordinal] = dates.format(first("manufacturing_date") ?: first("production_date"), 7)
+            values[Item.FIRST_USE.ordinal] = dates.format(first("first_usage_date"), 8)
+            values[Item.DESIGN_CAPACITY.ordinal] = capacity("charge_full_design")
+            values[Item.FULL_CAPACITY.ordinal] = capacity("charge_full")
+            return values
+        }
+
+        private fun temperature(context: Context, locale: Locale): String? {
+            val tenths = runCatching {
+                context.registerReceiver(null, batteryChanged)
+                    ?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+            }.getOrNull()?.takeUnless { it == Int.MIN_VALUE }
+            val degrees = if (tenths != null) {
+                tenths / 10.0
+            } else {
+                val raw = first("temp")?.toDoubleOrNull() ?: return null
+                if (abs(raw) >= 10_000) raw / 1000 else raw / 10
+            }
+            return String.format(locale, "%.1f °C", degrees)
+        }
+
+        private class ChargeApi(loader: ClassLoader) {
+            private val type = loader.loadClass("miui.util.IMiCharge")
+            private val instance = type.getMethod("getInstance")
+            private val cycles = type.getMethod("getBatteryCycleCount")
+
+            fun read(): Int? = cycles.invoke(instance.invoke(null))?.toString()?.toIntOrNull()
+        }
+
+        private var chargeApi: ChargeApi? = null
+
+        private fun cycles(context: Context, chinese: Boolean): String? {
+            val count = first("cycle_count")?.toIntOrNull()?.takeIf { it >= 0 } ?: runCatching {
+                val api = chargeApi ?: ChargeApi(context.classLoader).also { chargeApi = it }
+                api.read()
+            }.getOrNull()?.takeIf { it >= 0 } ?: return null
+            return if (chinese) "$count 次" else "$count cycles"
+        }
+
+        private fun capacity(name: String): String {
+            val raw = first(name)?.toLongOrNull()?.takeIf { it > 0 } ?: return UNKNOWN
+            val milliampHours = if (raw > 100_000) raw / 1000 else raw
+            return "$milliampHours mAh"
+        }
+
+        private class BatteryDates(private val context: Context, private val locale: Locale) {
+            private val inputDate by lazy(LazyThreadSafetyMode.NONE) {
+                SimpleDateFormat("yyyyMMdd", Locale.US).apply { isLenient = false }
+            }
+            private val manager by lazy(LazyThreadSafetyMode.NONE) { context.getSystemService(BatteryManager::class.java) }
+            private val output by lazy(LazyThreadSafetyMode.NONE) {
+                SimpleDateFormat(DateFormat.getBestDateTimePattern(locale, "yMMM"), locale)
+            }
+
+            fun format(raw: String?, property: Int): String? {
+                val digits = raw?.trim()
+                val parsed = if (digits != null && digits.length == 8 && digits.all(Char::isDigit)
+                    && digits != "00000000" && digits != "99999999") {
+                    runCatching { inputDate.parse(digits) }.getOrNull()
+                } else null
+                val date = parsed ?: runCatching { manager?.getLongProperty(property) }.getOrNull()
+                    ?.takeIf { it in 1L..253402300799L }?.let { Date(it * 1000) } ?: return null
+                return output.format(date)
+            }
+        }
+
+        private fun first(name: String): String? {
+            for (directory in supplyDirectories) {
+                try {
+                    val value = File(directory, name).bufferedReader().use { it.readLine() }
+                    if (value != null) return value
+                } catch (_: Exception) {
+                    // Paths and read access differ between the two power supply drivers.
+                }
+            }
+            return null
+        }
     }
 
     private inline fun safely(block: () -> Unit) {
-        try { block() } catch (error: Throwable) { Log.w(TAG, "battery live update failed", error) }
-    }
-
-    private fun capture(page: Page) {
-        val owner = page.fragment.get() ?: return
-        val category = find(owner, CATEGORY) ?: page.rows[CATEGORY]?.preference
-        if (category != null) {
-            page.rows.getOrPut(CATEGORY) { Row(category, call(category, "getParent")) }
-            for (key in KEEP) {
-                val preference = find(owner, key) ?: continue
-                page.rows.getOrPut(key) { Row(preference, category) }
-            }
-        }
-        page.rows.values.filterNot { it.injected }.forEach { remember(it) }
-    }
-
-    private fun remember(row: Row) {
-        row.text = call(row.preference, "getText")
-        row.visible = call(row.preference, "isVisible") as? Boolean ?: true
-    }
-
-    private fun restore(page: Page, removePreserved: Boolean) {
-        page.generation.incrementAndGet() // invalidate background samples even on an ON -> OFF -> ON burst
-        if (!page.enhanced) return
-        val previous = mutating.get()
-        mutating.set(true)
         try {
-            // Child rows before their category. Native text/visibility is restored even on detached rows.
-            page.rows.entries.sortedBy { it.key == CATEGORY }.forEach { (key, row) -> safely {
-                // Health/status rows may receive native asynchronous text after initial capture.
-                // Only restore fields that enhance() actually overrides; do not erase native updates.
-                if (!row.injected && key in setOf(TEMP, CYCLE, MADE, FIRST, DESIGN, FULL)) {
-                    call(row.preference, "setText", row.text)
-                    call(row.preference, "setVisible", row.visible)
-                }
-                if (row.injected || (removePreserved && row.removedByHost))
-                    row.parent?.let { call(it, "removePreference", row.preference) }
-            } }
-            page.enhanced = false
-        } finally { if (previous == null) mutating.remove() else mutating.set(previous) }
-    }
-
-    private fun enhance(page: Page) {
-        if (page.destroyed || !State.enabled(FEATURE)) return
-        val owner = page.fragment.get() ?: return
-        val context = call(owner, "getContext") as? Context ?: return
-        val category = find(owner, CATEGORY) ?: page.rows[CATEGORY]?.preference ?: return
-        // An enabled page may originally have been built while OFF. Restore native removed rows first.
-        page.rows[CATEGORY]?.takeIf { it.removedByHost }?.let { row ->
-            row.parent?.let { call(it, "addPreference", row.preference) }
+            block()
+        } catch (error: Throwable) {
+            Log.w(TAG, "Battery page update failed", error)
         }
-        page.rows.values.filter { it.removedByHost || it.injected }.forEach { row ->
-            row.parent?.let { call(it, "addPreference", row.preference) }
-        }
-        val zh = Locale.getDefault().language == "zh"
-        // Mark first so a failed partial enhancement can still be rolled back by the OFF listener.
-        page.enhanced = true
-        ensure(page, owner, category, context, DESIGN, if (zh) "设计容量" else "Design capacity")
-        ensure(page, owner, category, context, FULL, if (zh) "满充容量" else "Full-charge capacity")
-        val version = page.generation.incrementAndGet()
-        val app = context.applicationContext ?: context
-        work.execute {
-            if (page.destroyed || page.generation.get() != version || !State.enabled(FEATURE)) return@execute
-            try {
-                val values = mapOf(
-                    MADE to date(app, 7, "manufacturing_date", "production_date"),
-                    FIRST to date(app, 8, "first_usage_date", null),
-                    TEMP to (temperature(app) ?: EMPTY), CYCLE to (cycles(app, zh) ?: EMPTY),
-                    DESIGN to capacity("charge_full_design"), FULL to capacity("charge_full"),
-                )
-                main.post {
-                    if (!page.destroyed && page.generation.get() == version && State.enabled(FEATURE)) safely {
-                        values.forEach { (key, value) -> set(page.rows[key]?.preference, value, key == MADE || key == FIRST) }
-                    }
-                }
-            } catch (error: Throwable) { Log.w(TAG, "battery info sampling failed", error) }
-        }
-    }
-
-    private fun ensure(page: Page, fragment: Any, category: Any, context: Context, key: String, title: String) {
-        if (find(fragment, key) != null) return
-        // Reattach our existing row instead of creating duplicates on quick toggles.
-        page.rows[key]?.let { call(category, "addPreference", it.preference); return }
-        val type = fragment.javaClass.classLoader?.loadClass("miuix.preference.TextPreference") ?: return
-        val row = type.getDeclaredConstructor(Context::class.java).apply { isAccessible = true }.newInstance(context)
-        var order = 0
-        val count = call(category, "getPreferenceCount") as? Int ?: 0
-        for (i in 0 until count) order = maxOf(order, call(call(category, "getPreference", i) ?: continue, "getOrder") as? Int ?: 0)
-        call(row, "setKey", key); call(row, "setTitle", title as CharSequence)
-        call(row, "setClickable", false); call(row, "setOrder", order + 1)
-        page.rows[key] = Row(row, category, injected = true)
-        call(category, "addPreference", row)
-    }
-
-    private fun set(pref: Any?, text: String?, hideEmpty: Boolean) {
-        if (pref == null) return
-        call(pref, "setVisible", !hideEmpty || !text.isNullOrBlank())
-        if (text != null) call(pref, "setText", text)
-    }
-
-    private fun find(fragment: Any, key: String): Any? = call(fragment, "findPreference", key)
-
-    private fun method(owner: Class<*>, name: String, count: Int): Method? {
-        var type: Class<*>? = owner
-        while (type != null) {
-            type.declaredMethods.singleOrNull { it.name == name && it.parameterCount == count }?.let { return it }
-            type = type.superclass
-        }
-        return null
-    }
-
-    private fun temperature(context: Context): String? {
-        val tenths = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            ?.getIntExtra("temperature", Int.MIN_VALUE)?.takeIf { it != Int.MIN_VALUE }
-        val celsius = tenths?.let { it / 10.0 } ?: first("battery/temp", "bms/temp")?.toDoubleOrNull()?.let { if (Math.abs(it) >= 10000) it / 1000 else it / 10 }
-        return celsius?.let { String.format(Locale.getDefault(), "%.1f °C", it) }
-    }
-
-    private fun cycles(context: Context, zh: Boolean): String? {
-        val count = first("battery/cycle_count", "bms/cycle_count")?.toIntOrNull()?.takeIf { it >= 0 } ?: runCatching {
-            val type = Class.forName("miui.util.IMiCharge", false, context.classLoader)
-            type.getMethod("getBatteryCycleCount").invoke(type.getMethod("getInstance").invoke(null))?.toString()?.toIntOrNull()
-        }.getOrNull()?.takeIf { it >= 0 } ?: return null
-        return if (zh) "$count 次" else "$count cycles"
-    }
-
-    private fun capacity(name: String): String {
-        val raw = first("battery/$name", "bms/$name")?.toLongOrNull()?.takeIf { it > 0 } ?: return EMPTY
-        return "${if (raw > 100_000) raw / 1000 else raw} mAh"
-    }
-
-    private fun date(context: Context, property: Int, vararg files: String?): String? {
-        val seconds = runCatching { context.getSystemService(BatteryManager::class.java).getLongProperty(property) }.getOrDefault(0L)
-        val candidates = listOf(first(*files.filterNotNull().flatMap { listOf("battery/$it", "bms/$it") }.toTypedArray()),
-            if (seconds > 0) SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(seconds * 1000L)) else null)
-        for (value in candidates) {
-            val text = value?.trim() ?: continue
-            if (text.length != 8 || !text.all(Char::isDigit) || text == "00000000" || text == "99999999") continue
-            val parsed = runCatching { SimpleDateFormat("yyyyMMdd", Locale.US).apply { isLenient = false }.parse(text) }.getOrNull() ?: continue
-            return SimpleDateFormat(DateFormat.getBestDateTimePattern(Locale.getDefault(), "yMMM"), Locale.getDefault()).format(parsed)
-        }
-        return null
-    }
-
-    private fun first(vararg paths: String): String? = paths.asSequence().mapNotNull { path ->
-        runCatching { File(POWER + path).takeIf { it.exists() }?.bufferedReader()?.use { it.readLine() } }.getOrNull()
-    }.firstOrNull()
-
-    private fun box(type: Class<*>): Class<*> = when (type) {
-        Boolean::class.javaPrimitiveType -> Boolean::class.javaObjectType
-        Int::class.javaPrimitiveType -> Int::class.javaObjectType
-        else -> type
-    }
-
-    private fun call(target: Any, name: String, vararg args: Any?): Any? {
-        var type: Class<*>? = target.javaClass
-        while (type != null) {
-            val method = type.declaredMethods.singleOrNull { m ->
-                !m.isBridge && !m.isSynthetic && m.name == name && m.parameterCount == args.size && m.parameterTypes.indices.all {
-                    if (args[it] == null) !m.parameterTypes[it].isPrimitive
-                    else box(m.parameterTypes[it]).isInstance(args[it])
-                }
-            }
-            if (method != null) { method.isAccessible = true; return method.invoke(target, *args) }
-            type = type.superclass
-        }
-        return null
     }
 }

@@ -1,75 +1,17 @@
 package com.cinexaft.hypercontrol.hook.systemframework.core;
-
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-
-/** Reflection and live call-context checks shared by framework and Settings hooks. */
-public final class R {
-    public static boolean accepts(Class<?> type, Object value) {
-        if (!type.isPrimitive()) return value == null || type.isInstance(value);
-        if (type == int.class) return value instanceof Integer;
-        if (type == boolean.class) return value instanceof Boolean;
-        return type == long.class && value instanceof Long;
-    }
-    @SuppressWarnings("unchecked")
-    private static <T extends Throwable> void sneakyThrow(Throwable error) throws T {
-        throw (T) error;
-    }
-    public static Object call(Object target, String name, Object[] arguments) {
-        try {
-            for (Class<?> owner = target.getClass(); owner != null; owner = owner.getSuperclass()) {
-                methods: for (Method method : owner.getDeclaredMethods()) {
-                    if (!name.equals(method.getName())) continue;
-                    Class<?>[] parameters = method.getParameterTypes();
-                    if (parameters.length != arguments.length) continue;
-                    for (int index = 0; index < parameters.length; index++) {
-                        if (!accepts(parameters[index], arguments[index])) continue methods;
-                    }
-                    method.setAccessible(true);
-                    return method.invoke(target, arguments);
-                }
-            }
-            throw new NoSuchMethodException(target.getClass().getName() + "#" + name);
-        } catch (Throwable error) {
-            sneakyThrow(error);
-            return null;
-        }
-    }
-    public static Field findField(Class<?> type, String name) throws NoSuchFieldException {
-        for (Class<?> owner = type; owner != null; owner = owner.getSuperclass()) {
-            try {
-                Field field = owner.getDeclaredField(name);
-                field.setAccessible(true);
-                return field;
-            } catch (NoSuchFieldException ignored) { }
-        }
-        throw new NoSuchFieldException(type == null ? name : type.getName() + "#" + name);
-    }
-    public static Object get(Object target, String name) {
-        try {
-            return findField(target.getClass(), name).get(target);
-        } catch (Throwable error) {
-            sneakyThrow(error);
-            return null;
-        }
-    }
-    public static Object noArgs(Object target, String name) {
-        return call(target, name, new Object[0]);
-    }
-    public static void set(Object target, String name, Object value) {
-        try {
-            findField(target.getClass(), name).set(target, value);
-        } catch (Throwable error) {
-            sneakyThrow(error);
-        }
-    }
-    public static boolean stack(String... names) {
-        // A stack belongs to this invocation, never to the lifetime of a pooled thread.
-        for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
-            for (String name : names) {
-                if (name.equals(frame.getMethodName())) return true;
-            }
-        }
-        return false;
-    }
-}
+public final class R{public static boolean a(Class<?>ty,Object v){if(!ty.isPrimitive())return v==null||ty.isInstance(v);
+if(ty==int.class)return v instanceof Integer;if(ty==boolean.class)return v instanceof Boolean;return ty==long.class&&v instanceof Long;}
+@SuppressWarnings("unchecked")private static<T extends Throwable>void rethrow(Throwable e)throws T{throw(T)e;}
+public static Object call(Object t,String name,Object[]arguments){try{for(Class<?>o=t.getClass();o!=null;o=o.getSuperclass()){
+ methods:for(java.lang.reflect.Method m:o.getDeclaredMethods()){if(!name.equals(m.getName()))continue;Class<?>[]args=m.getParameterTypes();
+ if(args.length!=arguments.length)continue;for(int idx=0;idx<args.length;idx++){if(!a(args[idx],arguments[idx]))continue methods;}
+ m.setAccessible(true);return m.invoke(t,arguments);}}throw new NoSuchMethodException(t.getClass().getName()+"#"+name);}catch(Throwable e){
+ rethrow(e);return null;}}
+public static java.lang.reflect.Field getF(Class<?>ty,String name)throws NoSuchFieldException{for(Class<?>o=ty;o!=null;o=o.getSuperclass()){
+ try{var fld=o.getDeclaredField(name);fld.setAccessible(true);return fld;}catch(NoSuchFieldException ig){}}
+throw new NoSuchFieldException(ty==null?name:ty.getName()+"#"+name);}
+public static Object get(Object t,String name){try{return getF(t.getClass(),name).get(t);}catch(Throwable e){rethrow(e);return null;}}
+public static Object noArgs(Object t,String name){return call(t,name,new Object[0]);}
+public static void set(Object t,String name,Object v){try{getF(t.getClass(),name).set(t,v);}catch(Throwable e){rethrow(e);}}
+public static boolean stack(String...names){for(StackTraceElement fr:Thread.currentThread().getStackTrace()){for(String name:names){
+ if(name.equals(fr.getMethodName()))return true;}}return false;}}

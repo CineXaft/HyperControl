@@ -1,35 +1,46 @@
 package com.cinexaft.hypercontrol.hook.systemui
 
 import android.util.Log
-import android.view.View
+import com.cinexaft.hypercontrol.base.Entry.State
+import com.cinexaft.hypercontrol.base.Entry.Targets
+import java.lang.ref.WeakReference
 
+internal const val STATUS_BAR = "${Targets.SYSTEM_UI}.statusbar"
+internal const val SIGNAL_PIPELINE = "$STATUS_BAR.pipeline"
+internal const val MOBILE_MODELS = "$SIGNAL_PIPELINE.mobile.ui.viewmodel"
+
+/** Entry installs once per process, before Application.attach publishes the initial settings. */
 object SystemUiHooks {
     @JvmStatic
-    fun id(view: View, name: String, cache: IntArray, slot: Int): Int {
-        var id = cache[slot]
-        if (id == 0) {
-            id = view.resources.getIdentifier(name, "id", "com.android.systemui")
-            cache[slot] = if (id == 0) -1 else id
-        }
-        return id
-    }
-
-    @JvmStatic
     fun install(loader: ClassLoader) {
-        installFeature("signal indicators") { SignalHook.install(loader) }
-        installFeature("mobile type on Wi-Fi") { MobileWifiHook.install(loader) }
-        installFeature("mobile/Wi-Fi order") { SwapHook.install(loader) }
-        installFeature("freeform fullscreen drag") { FreeformHook.install(loader) }
-        installFeature("control-center shortcut shape") { ControlCenterShapeHook.install(loader) }
+        val flows = HostFlowPair(loader)
+        SignalHook.install(loader, flows)
+        installFeature("mobile type on Wi-Fi") { MobileWifiHook.install(loader, flows) }
+        installFeature("mobile signal options") { MobileSignalHook.install(loader, flows) }
+        installFeature("mobile type text") { MobileTextHook.install(loader, flows) }
+        installFeature("control center battery percentage") { ControlCenterBatteryHook.install(loader) }
+        installFeature("control center carrier rows") { ControlCenterCarrierHook.install(loader) }
+        installFeature("control center background blur") { ControlCenterBlurHook.install(loader) }
+        installFeature("Wi-Fi slot order") { SwapHook.install(loader) }
+        installFeature("freeform drag") { FreeformHook.install(loader) }
+        installFeature("SystemUI plugin") { ControlCenterPlugin.install(loader) }
         installFeature("media island") { MediaIslandHook.install(loader) }
-        installFeature("mobile type text") { MobileTextHook.install(loader) }
+        installFeature("lockscreen notifications") { LockscreenNotificationHook.install(loader) }
+        installFeature("shade icons") { ShadeIconsHook.install(loader) }
+        installFeature("shade tail") { ShadeTailHook.install(loader) }
+        installFeature("notification-style control center header") { ControlCenterShadeHeader.install(loader) }
     }
+}
 
-    private inline fun installFeature(feature: String, block: () -> Unit) {
-        try {
-            block()
-        } catch (error: Throwable) {
-            Log.w("HyperControl.SystemUI", "$feature hook initialization failed", error)
-        }
+internal inline fun installFeature(name: String, install: () -> Unit) {
+    try {
+        install()
+    } catch (error: Throwable) {
+        Log.w("HyperControl.SystemUI", "Cannot install $name", error)
     }
+}
+
+internal inline fun <Owner : Any> Owner.observeSetting(slot: Int, crossinline update: (Owner) -> Unit) {
+    val reference = WeakReference(this)
+    State.on(slot) { reference.get()?.let { owner -> update(owner) } }
 }

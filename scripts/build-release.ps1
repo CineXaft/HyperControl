@@ -24,7 +24,8 @@ try {
     $wrapper = Join-Path $root 'gradle\wrapper\gradle-wrapper.jar'
     $zipalign = Join-Path $sdk 'build-tools\35.0.0\zipalign.exe'
     $apksigner = Join-Path $sdk 'build-tools\35.0.0\apksigner.bat'
-    foreach ($file in @($java, $wrapper, $zipalign, $apksigner)) {
+    $aapt2 = Join-Path $sdk 'build-tools\35.0.0\aapt2.exe'
+    foreach ($file in @($java, $wrapper, $zipalign, $apksigner, $aapt2)) {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Required tool missing: $file" }
     }
 
@@ -82,7 +83,12 @@ try {
     New-Item -ItemType Directory -Path $temporary | Out-Null
     $aligned = Join-Path $temporary 'aligned.apk'
     $signed = Join-Path $temporary "HyperControl-$version-release.apk"
-    & $zipalign '-P' '16' '-f' '4' $unsigned $aligned
+    # The module reads its own strings by ID. Name-based lookups target host APKs only.
+    $optimized = Join-Path $temporary 'optimized.apk'
+    & $aapt2 'optimize' '--collapse-resource-names' '--deduplicate-entry-values' '-o' $optimized $unsigned
+    if ($LASTEXITCODE -ne 0) { throw "Resource optimization failed; files retained in $temporary" }
+    # SDK Zopfli recompresses deflated entries only; resources.arsc stays stored.
+    & $zipalign '-P' '16' '-z' '-f' '4' $optimized $aligned
     if ($LASTEXITCODE -ne 0) { throw "zipalign failed; files retained in $temporary" }
     & $apksigner 'sign' '--key' (Join-Path $cache 'testkey.pk8') `
         '--cert' (Join-Path $cache 'testkey.x509.pem') '--v4-signing-enabled' 'false' '--out' $signed $aligned
@@ -91,6 +97,21 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed; files retained in $temporary" }
     & $zipalign '-c' '-P' '16' '4' $signed
     if ($LASTEXITCODE -ne 0) { throw "APK alignment verification failed; files retained in $temporary" }
+
+    # Verify the signed APK still contains the single R8 DEX and the native DexKit library.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $apk = [IO.Compression.ZipFile]::OpenRead($signed)
+    try {
+        $dex = @($apk.Entries | Where-Object { $_.FullName -cmatch '^classes[0-9]*\.dex$' })
+        if ($dex.Count -ne 1 -or $dex[0].FullName -cne 'classes.dex') {
+            throw 'Expected a single classes.dex in the signed APK.'
+        }
+        foreach ($name in @('classes.dex', 'lib/arm64-v8a/libdexkit.so')) {
+            $part = $apk.GetEntry($name)
+            if (-not $part -or $part.Length -eq 0) { throw "Missing or empty APK entry: $name" }
+            Write-Host ("{0}: {1} bytes, {2} compressed" -f $name, $part.Length, $part.CompressedLength)
+        }
+    } finally { $apk.Dispose() }
 
     # Publish and remove unsigned/intermediate APKs only after successful verification.
     Move-Item -LiteralPath $signed -Destination $destination -Force
