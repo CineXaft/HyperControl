@@ -14,10 +14,9 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.view.View
 import android.widget.ImageView
-import com.cinexaft.hypercontrol.base.Entry
 import com.cinexaft.hypercontrol.base.Entry.State
 import com.cinexaft.hypercontrol.base.Entry.Targets
-import io.github.libxposed.api.XposedInterface.ExceptionMode
+import com.cinexaft.hypercontrol.base.HookScope
 import java.util.WeakHashMap
 
 internal object ControlCenterShapeHook {
@@ -31,6 +30,7 @@ internal object ControlCenterShapeHook {
             depth++
         }
         if (current is GradientDrawable) {
+            if (current.cornerRadius == radius) return drawable
             val target = current.mutate() as? GradientDrawable ?: current
             target.cornerRadius = radius
             if (depth == 0) return target
@@ -44,62 +44,73 @@ internal object ControlCenterShapeHook {
         val size = icon.pluginField("tileSize", java.lang.Float.TYPE)
         val corner = icon.pluginField("_cornerRadius", java.lang.Float.TYPE)
         val original = WeakHashMap<Any, Float>()
-        fun radius(view: Any) = maxOf(original[view] ?: corner.getFloat(view), size.getFloat(view) * .39f)
+        fun radius(view: Any): Float {
+            val orig = synchronized(original) { original[view] } ?: corner.getFloat(view)
+            return maxOf(orig, size.getFloat(view) * .39f)
+        }
 
-        PluginHookBatch(ExceptionMode.PROTECTIVE).install {
+        PluginHookBatch().install {
             for (name in arrayOf("setDisabledBg", "setEnabledBg")) {
-                link(icon.pluginMethod(name, Void.TYPE, Drawable::class.java)) { chain ->
+                linkGated(icon.pluginMethod(name, Void.TYPE, Drawable::class.java), ROUNDED_TILES) { chain ->
                     val bg = chain.getArg(0) as? Drawable
-                    if (bg == null || !State.enb(ROUNDED_TILES)) chain.proceed()
+                    if (bg == null) chain.proceed()
                     else chain.proceed(arrayOf(round(bg, radius(chain.thisObject!!))))
                 }
             }
-            // ART may inline the small setters, so also handle the returned backgrounds.
-            for (name in arrayOf("getDisabledBackgroundDrawable", "getActiveBackgroundDrawable", "getBackgroundDrawable")) {
-                link(icon.pluginMethod(name, Drawable::class.java, state)) { chain ->
-                    val bg = chain.proceed()
-                    if (bg is Drawable && State.enb(ROUNDED_TILES)) round(bg, radius(chain.thisObject!!)) else bg
-                }
+            // Deoptimize callers so ART does not inline setDisabledBg/setEnabledBg.
+            runCatching {
+                HookScope.deoptimize(icon.pluginMethod(
+                    "updateIconInternal", Void.TYPE, state,
+                    java.lang.Boolean.TYPE, java.lang.Boolean.TYPE, java.lang.Boolean.TYPE, java.lang.Boolean.TYPE
+                ))
             }
-            link(icon.pluginMethod("updateCornerRadius", Void.TYPE)) { chain ->
+            runCatching {
+                HookScope.deoptimize(icon.pluginMethod("liteIconUpdate", Void.TYPE, state, Drawable::class.java))
+            }
+            link(icon.pluginMethod("updateCornerRadius", Void.TYPE), deopt = false) { chain ->
                 chain.proceed().also {
                     val view = chain.thisObject!!
-                    original[view] = corner.getFloat(view)
+                    synchronized(original) { original[view] = corner.getFloat(view) }
                     if (State.enb(ROUNDED_TILES)) corner.setFloat(view, radius(view))
                 }
             }
-            link(icon.pluginMethod("getCornerRadius", java.lang.Float.TYPE)) { chain ->
-                if (State.enb(ROUNDED_TILES)) radius(chain.thisObject!!) else chain.proceed()
+            linkGated(icon.pluginMethod("getCornerRadius", java.lang.Float.TYPE), ROUNDED_TILES) { chain ->
+                radius(chain.thisObject!!)
             }
             // OS4 glass tiles skip both background setters and use the image's outline as the fill.
             installFeature("glass tile outline") {
                 val provider = loader.loadClass("${icon.name}\$icon\$1\$1")
                 val card = icon.pluginField("card", java.lang.Boolean.TYPE)
                 val detail = icon.pluginField("isDetailTile", java.lang.Boolean.TYPE)
-                val bounds = Rect()
-                link(provider.pluginMethod("getOutline", Void.TYPE, View::class.java, Outline::class.java)) { chain ->
+                val boundsPool = ThreadLocal.withInitial(::Rect)
+                link(provider.pluginMethod("getOutline", Void.TYPE, View::class.java, Outline::class.java), deopt = false) { chain ->
                     val result = chain.proceed()
                     val image = chain.getArg(0) as? ImageView ?: return@link result
                     val tile = image.parent ?: return@link result
+                    val enabled = State.enb(ROUNDED_TILES)
+                    if (!enabled && synchronized(original) { original.containsKey(tile) }) return@link result
                     if (image.outlineProvider !== chain.thisObject || !icon.isInstance(tile) ||
                         (image.drawable as? LayerDrawable)?.numberOfLayers != 1 ||
                         card.getBoolean(tile) || detail.getBoolean(tile)) return@link result
-                    original.getOrPut(tile) { corner.getFloat(tile) }
+                    synchronized(original) { original.getOrPut(tile) { corner.getFloat(tile) } }
+                    if (!enabled) return@link result
                     val outline = chain.getArg(1) as Outline
-                    if (State.enb(ROUNDED_TILES) && outline.getRect(bounds) && !bounds.isEmpty) {
+                    val bounds = boundsPool.get()!!
+                    if (outline.getRect(bounds) && !bounds.isEmpty) {
                         outline.setRoundRect(bounds, radius(tile))
                     }
                     result
                 }
             }
-            Entry.mod.deoptimize(icon.pluginMethod("updateResources", Void.TYPE))
+            val updateResources = icon.pluginMethod("updateResources", Void.TYPE)
+            HookScope.deoptimize(updateResources)
+            val getters = WeakHashMap<Class<*>, java.lang.reflect.Method>()
             original.observeSetting(ROUNDED_TILES) { views ->
-                val tiles = views.keys.toList()
-                val type = tiles.firstOrNull()?.javaClass ?: return@observeSetting
-                val update = type.getMethod("updateResources")
-                val image = type.getMethod("getIcon")
-                for (view in tiles) {
-                    update.invoke(view)
+                val snapshot = synchronized(views) { views.keys.toList() }
+                for (view in snapshot) {
+                    val type = view.javaClass
+                    val image = getters.getOrPut(type) { type.getMethod("getIcon") }
+                    updateResources.invoke(view)
                     (image.invoke(view) as ImageView).invalidateOutline()
                 }
             }

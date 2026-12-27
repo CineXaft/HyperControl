@@ -6,7 +6,6 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
 import com.cinexaft.hypercontrol.base.Entry.State
-import io.github.libxposed.api.XposedInterface.ExceptionMode
 import java.util.WeakHashMap
 
 internal object MobileWifiHook {
@@ -65,15 +64,19 @@ internal object MobileWifiHook {
             else label.typeface = labels[label]
         }
 
-        PluginHookBatch(ExceptionMode.PROTECTIVE).install {
+        fun track(label: TextView) {
+            labels[label] = label.typeface
+            if (State.enb(SEPARATE)) render(label)
+        }
+
+        PluginHookBatch().install {
             link(rowType.pluginMethod("onFinishInflate", Void.TYPE)) { chain ->
                 val result = chain.proceed()
                 val row = chain.thisObject as ViewGroup
                 for (i in 0 until row.childCount) {
                     val label = row.getChildAt(i) as? TextView ?: continue
                     if (!labelType.isInstance(label) || !signalType.isInstance(row.getChildAt(i + 1))) continue
-                    labels[label] = label.typeface
-                    if (State.enb(SEPARATE)) render(label)
+                    track(label)
                     break
                 }
                 result
@@ -81,14 +84,9 @@ internal object MobileWifiHook {
             // Theme and density changes reapply the host clock appearance to the label.
             link(update) { chain ->
                 val label = chain.getArg(0) as TextView
-                val tracked = labels.containsKey(label)
-                if (tracked && State.enb(SEPARATE)) label.typeface = labels[label]
-                val result = chain.proceed()
-                if (tracked) {
-                    labels[label] = label.typeface
-                    if (State.enb(SEPARATE)) render(label)
-                }
-                result
+                if (label !in labels) return@link chain.proceed()
+                if (State.enb(SEPARATE)) label.typeface = labels[label]
+                chain.proceed().also { track(label) }
             }
             labels.observeSetting(SEPARATE) { it.keys.toList().forEach(::render) }
         }

@@ -24,6 +24,7 @@
     <string name="shortcut_spaceship">Spaceship</string>
     <string name="shortcut_recommendation_ads">Recommendation ads</string>
     <string name="shortcut_app_ads">App ads</string>
+    <string name="shortcut_app_store">App Store</string>
     <string name="shortcut_rewards_ads">Rewards ads</string>
     <string name="shortcut_service_ads">Service ads</string>
     <string name="shortcut_notification_ads">Notification ads</string>

@@ -7,7 +7,6 @@ import android.util.ArraySet
 import android.util.Log
 import android.view.ViewGroup
 import com.cinexaft.hypercontrol.base.Entry.State
-import io.github.libxposed.api.XposedInterface.ExceptionMode
 import java.lang.ref.WeakReference
 
 internal object ShadeIconsHook {
@@ -48,6 +47,25 @@ internal object ShadeIconsHook {
         val main = Handler(Looper.getMainLooper())
         var owner = WeakReference<Any>(null)
         var shade: Boolean? = null
+        var lastNames: String? = null
+        var lastHidden: Set<String> = emptySet()
+
+        fun parseHidden(names: String): Set<String> {
+            if (names === lastNames || names == lastNames) return lastHidden
+            val set = HashSet<String>(16)
+            var start = 0
+            val len = names.length
+            while (start <= len) {
+                val comma = names.indexOf(',', start)
+                val end = if (comma < 0) len else comma
+                if (end > start) set.add(names.substring(start, end))
+                if (comma < 0) break
+                start = comma + 1
+            }
+            lastNames = names
+            lastHidden = set
+            return set
+        }
 
         // Only the two real header managers use QS. Leave native visibility, ignored slots,
         // minimal mode, tuner blacklist and each header's own block list intact.
@@ -58,15 +76,22 @@ internal object ShadeIconsHook {
             if (!unlocked) return
             val names = value.invoke(slots.get(source.get(host))) as? String ?: return
             if (names.isEmpty()) return
-            val hidden = names.split(',')
+            val hidden = parseHidden(names)
+            if (hidden.isEmpty()) return
             val local = blocked.get(target) as List<*>
             val global = tuner.get(host) as Set<*>
             val mini = if (isMinimal.invoke(mode.get(host)) == true) miniList.get(null) as List<*> else emptyList<Any>()
+            val hasLocal = local.isNotEmpty()
+            val hasGlobal = global.isNotEmpty()
+            val hasMini = mini.isNotEmpty()
             for (i in if (index == null) 0 until views.childCount else index..index) {
                 val view = views.getChildAt(i)
                 if (!icon.isInstance(view)) continue
                 val slot = getSlot.invoke(view) as? String ?: continue
-                if (slot in hidden && slot !in local && slot !in global && slot !in mini) {
+                if (slot in hidden
+                    && (!hasLocal || slot !in local)
+                    && (!hasGlobal || slot !in global)
+                    && (!hasMini || slot !in mini)) {
                     setBlocked.invoke(view, false)
                 }
             }
@@ -81,8 +106,8 @@ internal object ShadeIconsHook {
             }.onFailure { Log.w("HyperControl.ShadeIcons", "Header refresh failed", it) }
         }
 
-        PluginHookBatch(ExceptionMode.PROTECTIVE).install {
-            link(refresh) { chain ->
+        PluginHookBatch().install {
+            link(refresh, deopt = false) { chain ->
                 chain.proceed().also {
                     val target = chain.getArg(0) ?: return@also
                     if (where.get(target) !== qs) return@also
@@ -92,7 +117,7 @@ internal object ShadeIconsHook {
                 }
             }
             // Incremental icon insertions don't go through refreshIconGroup.
-            link(added) { chain ->
+            linkGated(added, SHOW) { chain ->
                 chain.proceed().also {
                     val target = chain.thisObject ?: return@also
                     if (where.get(target) === qs && chain.getArg(2) == true) {
@@ -100,7 +125,7 @@ internal object ShadeIconsHook {
                     }
                 }
             }
-            link(setState) { chain ->
+            link(setState, deopt = false) { chain ->
                 chain.proceed().also {
                     val next = state.getInt(chain.thisObject) == 0
                     val changed = shade != next

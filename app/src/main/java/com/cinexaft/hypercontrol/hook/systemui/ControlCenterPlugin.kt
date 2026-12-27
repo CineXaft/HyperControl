@@ -1,12 +1,10 @@
 package com.cinexaft.hypercontrol.hook.systemui
 
 import android.content.pm.ApplicationInfo
-import com.cinexaft.hypercontrol.base.Entry
 import com.cinexaft.hypercontrol.base.Entry.Targets
-import com.cinexaft.hypercontrol.base.SettingsHook.Reflect
-import io.github.libxposed.api.XposedInterface.ExceptionMode
-import io.github.libxposed.api.XposedInterface.HookHandle
-import io.github.libxposed.api.XposedInterface.Hooker
+import com.cinexaft.hypercontrol.base.HookScope
+import com.cinexaft.hypercontrol.base.HookScope.HookHandle
+import com.cinexaft.hypercontrol.base.HookScope.Hooker
 import java.lang.reflect.Executable
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -21,18 +19,18 @@ internal object ControlCenterPlugin {
         val factory = loader.loadClass("${Targets.SYSTEM_UI}.shared.plugins.PluginInstance\$PluginFactory")
         val create = factory.pluginMethod("createClassLoader", ClassLoader::class.java)
         val app = factory.pluginField("pluginAppInfo", ApplicationInfo::class.java)
-        Entry.mod.deoptimize(create)
-        Reflect.linkH(create, { chain ->
+        HookScope.deoptimize(create)
+        HookScope.linkH(create, { chain ->
             val result = chain.proceed()
             try {
                 if (result is ClassLoader && (app.get(chain.thisObject) as? ApplicationInfo)?.packageName == "$PLUGIN_NAMESPACE.plugin") {
                     bind(result)
                 }
             } catch (error: Throwable) {
-                Reflect.log(error)
+                HookScope.log(error)
             }
             result
-        }, ExceptionMode.PROTECTIVE)
+        }, HookScope.MODE_PROTECTIVE)
     }
 
     @Synchronized
@@ -61,12 +59,19 @@ internal fun Class<*>.pluginMethod(
 }
 
 /** Hooks remain inert until all of a renderer's lifecycle callbacks are installed. */
-internal class PluginHookBatch(private val mode: ExceptionMode) {
+internal class PluginHookBatch(private val mode: Int = HookScope.MODE_PROTECTIVE) {
     private val handles = ArrayList<HookHandle>()
 
-    fun link(method: Executable, hook: Hooker) {
-        Entry.mod.deoptimize(method)
-        handles.add(Reflect.linkH(method, hook, mode))
+    fun link(method: Executable, hook: Hooker) = link(method, true, hook)
+
+    fun link(method: Executable, deopt: Boolean, hook: Hooker) {
+        if (deopt) HookScope.deoptimize(method)
+        handles.add(HookScope.linkH(method, hook, mode))
+    }
+
+    fun linkGated(method: Executable, slot: Int, deopt: Boolean = false, hook: Hooker) {
+        if (deopt) HookScope.deoptimize(method)
+        handles.add(HookScope.linkH(method, HookScope.gated(slot, hook), mode))
     }
 
     fun install(register: PluginHookBatch.() -> Unit) {

@@ -1,4 +1,5 @@
 system
+android
 com.android.settings
 com.android.systemui
 com.miui.powerkeeper
@@ -9,3 +10,4 @@ com.xiaomi.scanner
 com.xiaomi.xmsf
 com.tencent.mm
 com.miui.mishare.connectivity
+com.android.camera

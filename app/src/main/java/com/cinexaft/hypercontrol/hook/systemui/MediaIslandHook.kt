@@ -4,7 +4,6 @@ import android.os.Handler
 import android.util.Log
 import com.cinexaft.hypercontrol.base.Entry.State
 import com.cinexaft.hypercontrol.base.Entry.Targets
-import io.github.libxposed.api.XposedInterface.ExceptionMode
 import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -30,32 +29,29 @@ internal object MediaIslandHook {
 
         // OS4 publishes the selected session before notifying the island. Keep only weak
         // publishers so a removed session can never be restored from a module cache.
-        val publishers = object {
-            val active = WeakHashMap<Any, Unit>()
-
-            fun refresh(eventTarget: Any? = null) {
-                val snapshot = synchronized(active) { active.keys.toList() }
-                for (publisher in snapshot) {
-                    try {
-                        val registered = listeners.get(publisher) as Set<*>
-                        for (target in registered.toList()) {
-                            if (!listener.isInstance(target) || eventTarget != null && eventTarget !== target) continue
-                            val current = rendered.get(owner.get(target))
-                            val hidden = State.enb(HIDE_MEDIA_ISLAND)
-                            val desired = if (hidden) null else selected.get(publisher)
-                            // Native events can update an existing MediaData instance in place.
-                            if (current !== desired || eventTarget != null && !hidden) changed.invoke(target, desired)
-                        }
-                    } catch (failure: Throwable) {
-                        if (warned.compareAndSet(false, true)) Log.w(TAG, "Cannot refresh media island", failure)
+        val publishers = WeakHashMap<Any, Unit>()
+        fun refreshPublishers(eventTarget: Any? = null) {
+            val snapshot = synchronized(publishers) { publishers.keys.toList() }
+            for (publisher in snapshot) {
+                try {
+                    val registered = listeners.get(publisher) as Set<*>
+                    for (target in registered.toList()) {
+                        if (!listener.isInstance(target) || eventTarget != null && eventTarget !== target) continue
+                        val current = rendered.get(owner.get(target))
+                        val hidden = State.enb(HIDE_MEDIA_ISLAND)
+                        val desired = if (hidden) null else selected.get(publisher)
+                        // Native events can update an existing MediaData instance in place.
+                        if (current !== desired || eventTarget != null && !hidden) changed.invoke(target, desired)
                     }
+                } catch (failure: Throwable) {
+                    if (warned.compareAndSet(false, true)) Log.w(TAG, "Cannot refresh media island", failure)
                 }
             }
         }
-        PluginHookBatch(ExceptionMode.PROTECTIVE).install {
+        PluginHookBatch().install {
             link(publish) { chain ->
                 val publisher = chain.getArg(0)
-                if (publisher != null) synchronized(publishers.active) { publishers.active[publisher] = Unit }
+                if (publisher != null) synchronized(publishers) { publishers[publisher] = Unit }
                 chain.proceed()
             }
             link(changed) { chain ->
@@ -64,13 +60,13 @@ internal object MediaIslandHook {
                 val ui = handler.get(controller) as Handler
                 // Match runOrPost without reading view state off main or queuing stale media.
                 if (!ui.looper.isCurrentThread) {
-                    if (ui.post { publishers.refresh(target) }) return@link null
+                    if (ui.post { refreshPublishers(target) }) return@link null
                     return@link chain.proceed()
                 }
                 if (!State.enb(HIDE_MEDIA_ISLAND) || chain.getArg(0) == null) return@link chain.proceed()
                 if (rendered.get(controller) == null) null else chain.proceed(arrayOfNulls<Any>(1))
             }
         }
-        publishers.observeSetting(HIDE_MEDIA_ISLAND) { it.refresh() }
+        publishers.observeSetting(HIDE_MEDIA_ISLAND) { refreshPublishers() }
     }
 }

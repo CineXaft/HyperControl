@@ -1,5 +1,6 @@
 package com.cinexaft.hypercontrol.hook.systemframework.core;
-import io.github.libxposed.api.XposedInterface.*;
+import com.cinexaft.hypercontrol.base.HookScope.Chain;
+import com.cinexaft.hypercontrol.base.HookScope.Hooker;
 public final class NHook implements Hooker{private volatile boolean d;
 private final int fi,k;
 private final String l;

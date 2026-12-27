@@ -1,6 +1,6 @@
 package com.cinexaft.hypercontrol.hook.systemui
 
-import android.util.Log
+import com.cinexaft.hypercontrol.base.HookScope
 import com.cinexaft.hypercontrol.base.Entry.State
 import com.cinexaft.hypercontrol.base.Entry.Targets
 import java.lang.ref.WeakReference
@@ -14,7 +14,7 @@ object SystemUiHooks {
     @JvmStatic
     fun install(loader: ClassLoader) {
         val flows = HostFlowPair(loader)
-        SignalHook.install(loader, flows)
+        installFeature("signal indicators") { SignalHook.install(loader, flows) }
         installFeature("mobile type on Wi-Fi") { MobileWifiHook.install(loader, flows) }
         installFeature("mobile signal options") { MobileSignalHook.install(loader, flows) }
         installFeature("mobile type text") { MobileTextHook.install(loader, flows) }
@@ -23,6 +23,9 @@ object SystemUiHooks {
         installFeature("control center background blur") { ControlCenterBlurHook.install(loader) }
         installFeature("Wi-Fi slot order") { SwapHook.install(loader) }
         installFeature("freeform drag") { FreeformHook.install(loader) }
+        installFeature("freeform menu dots") { FreeformDotsHook.install(loader) }
+        installFeature("freeform gesture line") { FreeformGestureLineHook.install(loader) }
+        installFeature("freeform limit toast") { FreeformLimitToastHook.install(loader) }
         installFeature("SystemUI plugin") { ControlCenterPlugin.install(loader) }
         installFeature("media island") { MediaIslandHook.install(loader) }
         installFeature("lockscreen notifications") { LockscreenNotificationHook.install(loader) }
@@ -32,15 +35,10 @@ object SystemUiHooks {
     }
 }
 
-internal inline fun installFeature(name: String, install: () -> Unit) {
-    try {
-        install()
-    } catch (error: Throwable) {
-        Log.w("HyperControl.SystemUI", "Cannot install $name", error)
-    }
-}
+internal fun installFeature(name: String, install: HookScope.Action): Boolean =
+    HookScope.run("HyperControl.SystemUI", name, install)
 
 internal inline fun <Owner : Any> Owner.observeSetting(slot: Int, crossinline update: (Owner) -> Unit) {
     val reference = WeakReference(this)
-    State.on(slot) { reference.get()?.let { owner -> update(owner) } }
+    State.on(this, slot) { reference.get()?.let { owner -> update(owner) } }
 }

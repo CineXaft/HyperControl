@@ -14,14 +14,16 @@
         </intent>
         <package android:name="com.android.settings"/>
         <package android:name="com.android.systemui"/>
+        <package android:name="com.miui.misound"/>
         <package android:name="com.google.android.gms"/>
         <package android:name="com.miui.mishare.connectivity"/>
+        <package android:name="com.android.camera"/>
     </queries>
     <application android:allowBackup="false" android:hasCode="true" android:label="HyperControl">
         <activity android:name=".hook.mishare.ApkViewerActivity"
             android:exported="true" android:excludeFromRecents="true"
             android:permission="miui.permission.USE_INTERNAL_GENERAL_API"
             android:theme="@android:style/Theme.NoDisplay"/>
-        <provider android:authorities="com.cinexaft.hypercontrol.restart" android:exported="true" android:grantUriPermissions="false" android:name="com.cinexaft.hypercontrol.base.RestartProvider" android:permission="android.permission.WRITE_SECURE_SETTINGS"/>
+        <provider android:authorities="com.cinexaft.hypercontrol.restart" android:exported="true" android:grantUriPermissions="false" android:name="com.cinexaft.hypercontrol.provider.RestartProvider" android:permission="android.permission.WRITE_SECURE_SETTINGS"/>
     </application>
 </manifest>

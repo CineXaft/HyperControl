@@ -1,9 +1,7 @@
 package com.cinexaft.hypercontrol.hook.systemui
 
 import android.util.Log
-import com.cinexaft.hypercontrol.base.Entry
-import com.cinexaft.hypercontrol.base.Entry.Bindings
-import io.github.libxposed.api.XposedInterface.ExceptionMode
+import com.cinexaft.hypercontrol.base.HookScope
 import java.util.WeakHashMap
 
 internal object SuperIslandHook {
@@ -24,9 +22,9 @@ internal object SuperIslandHook {
             val whitelist = coordinator.pluginMethod(
                 "mediaIslandSupportMiniWindow", Boolean::class.javaPrimitiveType!!, String::class.java
             )
-            Entry.mod.deoptimize(slide)
-            PluginHookBatch(ExceptionMode.PASSTHROUGH).install {
-                link(whitelist, Bindings.override(MEDIA_MINI_WINDOW, true))
+            HookScope.deoptimize(slide)
+            PluginHookBatch(HookScope.MODE_PASSTHROUGH).install {
+                link(whitelist, HookScope.override(MEDIA_MINI_WINDOW, true))
             }
         }
         installOnce(pluginLoader, "$CONTENT.DynamicIslandContentFakeView") { fake ->

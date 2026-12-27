@@ -2,15 +2,12 @@ package com.cinexaft.hypercontrol.hook.wechat;
 
 import android.app.ActivityThread;
 import android.content.Context;
-import android.util.Log;
+import android.content.pm.ApplicationInfo;
 
-import com.cinexaft.hypercontrol.base.Entry;
+import com.cinexaft.hypercontrol.base.DexCache;
 import com.cinexaft.hypercontrol.base.Entry.State;
 import com.cinexaft.hypercontrol.base.Entry.Targets;
-
-import org.luckypray.dexkit.DexKitBridge;
-
-import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam;
+import com.cinexaft.hypercontrol.base.HookScope;
 
 public final class WechatHooks {
     private static final String TAG = "HyperControl.WeChat";
@@ -24,32 +21,28 @@ public final class WechatHooks {
         isWeChatProcess = Targets.WECHAT.equals(processName);
     }
 
-    public static synchronized void onPackageReady(PackageReadyParam parameter) {
-        if (!isWeChatProcess || packageInitialized
-                || !Targets.WECHAT.equals(parameter.getPackageName())
-                || !parameter.isFirstPackage()) {
+    public static synchronized void onPackageReady(ClassLoader loader, ApplicationInfo info) {
+        if (!isWeChatProcess || packageInitialized) {
             return;
         }
-        try {
+        HookScope.run(TAG, "WeChat hooks initialization", () -> {
             State.bind(createWeChatContext(), Targets.WECHAT);
             packageInitialized = true;
-            ClassLoader loader = parameter.getClassLoader();
-            try {
-                WechatOriginalImage.install(loader);
-            } catch (Throwable error) {
-                Log.e(TAG, "Original-image setup failed", error);
-            }
+            HookScope.run(TAG, "Original-image setup", () -> WechatOriginalImage.install(loader));
 
-            installTypingAndAds(loader);
-        } catch (Throwable error) {
-            Log.e(TAG, "WeChat hooks initialization failed", error);
-        }
+            // The feed binder must track views from startup, even when ad hiding is off.
+            try (DexCache cache = new DexCache(info, loader, false)) {
+                HookScope.run(TAG, "Typing setup", () -> WechatTyping.install(cache));
+                HookScope.run(TAG, "Ad-filter setup", () -> WechatAds.install(cache));
+            }
+        });
     }
 
     private static Context createWeChatContext() throws Exception {
         ActivityThread activityThread = ActivityThread.currentActivityThread();
-        Context packageContext = activityThread.getSystemContext()
-                .createPackageContext(Targets.WECHAT, 0);
+        // Avoid emitting a direct invoke-virtual against package-private android.app.ContextImpl.
+        Context systemContext = (Context) ActivityThread.class.getMethod("getSystemContext").invoke(activityThread);
+        Context packageContext = systemContext.createPackageContext(Targets.WECHAT, 0);
         Class<?> contextImplClass = Class.forName("android.app.ContextImpl");
         var packageInfoField = contextImplClass.getDeclaredField("mPackageInfo");
         packageInfoField.setAccessible(true);
@@ -63,26 +56,5 @@ public final class WechatHooks {
             throw new IllegalStateException("Unexpected settings attribution: " + attributionPackage);
         }
         return context;
-    }
-
-    private static void installTypingAndAds(ClassLoader loader) {
-        // The feed binder must track views from startup, even when ad hiding is off.
-        try {
-            Entry.loadDK();
-            try (DexKitBridge bridge = DexKitBridge.create(loader, false)) {
-                try {
-                    WechatTyping.install(bridge, loader);
-                } catch (Throwable error) {
-                    Log.e(TAG, "Typing setup failed", error);
-                }
-                try {
-                    WechatAds.install(bridge, loader);
-                } catch (Throwable error) {
-                    Log.e(TAG, "Ad-filter setup failed", error);
-                }
-            }
-        } catch (Throwable error) {
-            Log.e(TAG, "WeChat DexKit hooks initialization failed", error);
-        }
     }
 }

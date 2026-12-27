@@ -19,6 +19,8 @@ public class AlertDialog extends android.app.Dialog {
         public Builder setPositiveButton(int text, DialogInterface.OnClickListener listener) { return this; }
         public Builder setNegativeButton(CharSequence text, DialogInterface.OnClickListener listener) { return this; }
         public Builder setNegativeButton(int text, DialogInterface.OnClickListener listener) { return this; }
+        public Builder setNeutralButton(CharSequence text, DialogInterface.OnClickListener listener) { return this; }
+        public Builder setNeutralButton(int text, DialogInterface.OnClickListener listener) { return this; }
         public Builder setOnDismissListener(DialogInterface.OnDismissListener listener) { return this; }
         public AlertDialog show() { throw new UnsupportedOperationException("compile-only stub"); }
     }

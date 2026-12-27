@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.res.Configuration
 import android.view.View
 import com.cinexaft.hypercontrol.base.Entry.State
-import io.github.libxposed.api.XposedInterface.ExceptionMode
 
 /** Drive the portrait date with expansion like the notification clock. Icons stay native. */
 internal object ControlCenterShadeHeader {
@@ -39,7 +38,7 @@ internal object ControlCenterShadeHeader {
 
         var active: Boolean? = null
         fun enabled() = active ?: State.enb(ControlCenterShadeMotion.SLOT)
-        PluginHookBatch(ExceptionMode.PROTECTIVE).install {
+        PluginHookBatch().install {
             link(callback.pluginMethod("onVisibleChanged", Void.TYPE, bool)) { chain ->
                 val showing = chain.getArg(0) == true
                 if (showing) active = State.enb(ControlCenterShadeMotion.SLOT)

@@ -1,8 +1,7 @@
 package com.cinexaft.hypercontrol.hook.systemui
 
-import com.cinexaft.hypercontrol.base.Entry.Hooks
+import com.cinexaft.hypercontrol.base.HookScope
 import com.cinexaft.hypercontrol.base.Entry.State
-import com.cinexaft.hypercontrol.base.SettingsHook.Reflect
 import java.util.WeakHashMap
 
 /** Keep the controller's slot order and its view indices in sync, including all SIM subslots. */
@@ -15,12 +14,14 @@ internal class SwapHook private constructor(loader: ClassLoader) {
         fun install(loader: ClassLoader) {
             val hook = SwapHook(loader)
             val add = hook.controller.pluginMethod("addIconGroup", Void.TYPE, loader.loadClass("$UI.IconManager"))
-            check(Hooks.install(add) { chain ->
+            check(HookScope.install(add) { chain ->
                 val owner = chain.thisObject
-                if (owner != null && !hook.controllers.containsKey(owner)) {
-                    val order = Order()
-                    hook.controllers[owner] = order
-                    if (State.enb(SWAP)) hook.update(owner, order, true)
+                if (owner != null) {
+                    val created = synchronized(hook.controllers) {
+                        if (hook.controllers.containsKey(owner)) null
+                        else Order().also { hook.controllers[owner] = it }
+                    }
+                    if (created != null && State.enb(SWAP)) hook.update(owner, created, true)
                 }
                 chain.proceed()
             })
@@ -46,7 +47,8 @@ internal class SwapHook private constructor(loader: ClassLoader) {
 
     private fun refresh() {
         val enabled = State.enb(SWAP)
-        for ((owner, order) in controllers) update(owner, order, enabled)
+        val snapshot = synchronized(controllers) { controllers.entries.map { it.key to it.value } }
+        for ((owner, order) in snapshot) update(owner, order, enabled)
     }
 
     private fun update(owner: Any, order: Order, enabled: Boolean) {
@@ -76,7 +78,7 @@ internal class SwapHook private constructor(loader: ClassLoader) {
                 throw failure
             }
         } catch (failure: Throwable) {
-            Reflect.log(failure)
+            HookScope.log(failure)
         }
     }
 }

@@ -2,7 +2,6 @@ package com.cinexaft.hypercontrol.hook.systemui
 
 import android.util.Log
 import com.cinexaft.hypercontrol.base.Entry.State
-import io.github.libxposed.api.XposedInterface.ExceptionMode
 import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -31,23 +30,22 @@ object LockscreenNotificationHook {
         check(invalidate.declaringClass.isAssignableFrom(filter.type))
 
         val warned = AtomicBoolean()
-        val filters = object {
-            val active = WeakHashMap<Any, Unit>()
-            fun refresh() {
-                for (current in active.keys.toList()) {
-                    try {
-                        invalidate.invoke(current, "HyperControl lockscreen notifications changed")
-                    } catch (failure: Throwable) {
-                        Log.w(TAG, "Could not invalidate keyguard filter", failure)
-                    }
+        val filters = WeakHashMap<Any, Unit>()
+        fun refreshFilters() {
+            val snapshot = synchronized(filters) { filters.keys.toList() }
+            for (current in snapshot) {
+                try {
+                    invalidate.invoke(current, "HyperControl lockscreen notifications changed")
+                } catch (failure: Throwable) {
+                    Log.w(TAG, "Could not invalidate keyguard filter", failure)
                 }
             }
         }
-        PluginHookBatch(ExceptionMode.PROTECTIVE).install {
+        PluginHookBatch().install {
             link(attach) { chain ->
                 val result = chain.proceed()
                 // The pipeline owns its finalize filter. Attach completes before registration.
-                filter.get(chain.thisObject)?.let { filters.active[it] = Unit }
+                filter.get(chain.thisObject)?.let { synchronized(filters) { filters[it] = Unit } }
                 result
             }
             link(hide) { chain ->
@@ -65,6 +63,6 @@ object LockscreenNotificationHook {
                 }
             }
         }
-        filters.observeSetting(PERSISTENT_NOTIFICATIONS) { it.refresh() }
+        filters.observeSetting(PERSISTENT_NOTIFICATIONS) { refreshFilters() }
     }
 }

@@ -2,7 +2,7 @@ package com.cinexaft.hypercontrol.hook.systemui
 
 import android.graphics.Rect
 import android.util.Log
-import com.cinexaft.hypercontrol.base.Entry.Hooks
+import com.cinexaft.hypercontrol.base.HookScope
 import com.cinexaft.hypercontrol.base.Entry.State
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -31,7 +31,7 @@ object FreeformHook {
             .apply { isAccessible = true }
         val warned = AtomicBoolean()
 
-        check(Hooks.install(hitTest, callback@{ chain ->
+        check(HookScope.install(hitTest, callback@{ chain ->
             val hit = chain.proceed() ?: return@callback null
             if (!State.enb(DISABLE_FULLSCREEN_DRAG)) return@callback hit
             try {

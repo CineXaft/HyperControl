@@ -10,12 +10,12 @@ import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Log;
 
+import java.lang.ref.WeakReference;
 import java.util.Collection;
-import java.util.concurrent.CopyOnWriteArraySet;
-import java.util.function.LongConsumer;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /** Keeps setting reads off the hook paths. Only immutable snapshots are published to callers. */
-final class LiveSettings {
+public final class LiveSettings {
     static final class Snapshot {
         final long flags;
         private final String[] texts;
@@ -31,8 +31,24 @@ final class LiveSettings {
         String text(int slot) { return texts[slot - Entry.State.SIM1_TXT]; }
     }
 
+    private static final class Listener {
+        final long mask;
+        final WeakReference<Object> owner;
+        final Runnable callback;
+
+        Listener(Object owner, long mask, Runnable callback) {
+            this.owner = owner == null ? null : new WeakReference<>(owner);
+            this.mask = mask;
+            this.callback = callback;
+        }
+
+        boolean isDead() {
+            return owner != null && owner.get() == null;
+        }
+    }
+
     static volatile Snapshot current = new Snapshot(0L, new String[Entry.State.TXT - Entry.State.SIM1_TXT + 1], 100);
-    private static final CopyOnWriteArraySet<LongConsumer> LISTENERS = new CopyOnWriteArraySet<>();
+    private static final CopyOnWriteArrayList<Listener> LISTENERS = new CopyOnWriteArrayList<>();
     private static final Object LOCK = new Object();
     private static final Runnable NOTIFY_LISTENERS = LiveSettings::notifyListeners;
     private static Handler main;
@@ -41,18 +57,18 @@ final class LiveSettings {
 
     private LiveSettings() {}
 
-    static void bind(Context context, String packageName) {
+    public static void bind(Context context, String packageName) {
         synchronized (LOCK) {
             Binding binding = active;
             if (binding != null && binding.registered && binding.packageName.equals(packageName)) {
                 binding.refresh(binding.allKeys);
                 return;
             }
-            int[] slots = slotsFor(packageName);
-            if (slots == null) return;
+            Registry app = Registry.find(packageName);
+            if (app == null || app.slots.length == 0) return;
             if (main == null) main = new Handler(Looper.getMainLooper());
             // A failed registration must not pin the resolver used by the first context.
-            Binding next = new Binding(packageName, context.getContentResolver(), main, slots);
+            Binding next = new Binding(packageName, context.getContentResolver(), main, app.slots);
             if (binding != null && binding.registered) binding.unregister();
             active = next;
             next.register();
@@ -60,30 +76,15 @@ final class LiveSettings {
         }
     }
 
-    static void watch(LongConsumer callback) {
-        LISTENERS.add(callback);
-    }
-
     static void on(int slot, Runnable callback) {
-        long mask = 1L << slot;
-        watch(changes -> { if ((changes & mask) != 0) callback.run(); });
+        on(null, slot, callback);
     }
 
-    private static int[] slotsFor(String name) {
-        return switch (name) {
-            case Entry.Targets.SETTINGS -> new int[]{25};
-            case Entry.Targets.SYSTEM_UI -> new int[]{0, 7, 8, 9, 10, 12, 24, 28, 31, 32, 33, 35, 36, 37, 38, 39,
-                    42, 43, 44, Entry.State.CC_BLUR,
-                    Entry.State.SIM1_TXT, Entry.State.SIM2_TXT, Entry.State.TXT};
-            case Entry.Targets.POWER -> new int[]{3, 4};
-            case Entry.Targets.HTML -> new int[]{5};
-            case Entry.Targets.DOWNLOADS -> new int[]{6};
-            case Entry.Targets.SECURITY -> new int[]{23, 26, 27};
-            case Entry.Targets.XMS -> new int[]{13};
-            case Entry.Targets.WECHAT -> new int[]{18, 20, 21};
-            case Entry.Targets.MISHARE -> new int[]{29, 30, 34, 40, 41};
-            default -> null;
-        };
+    static void on(Object owner, int slot, Runnable callback) {
+        for (Listener listener : LISTENERS) {
+            if (listener.isDead()) LISTENERS.remove(listener);
+        }
+        LISTENERS.add(new Listener(owner, 1L << slot, callback));
     }
 
     private static void notifyListeners() {
@@ -92,11 +93,17 @@ final class LiveSettings {
             changes = pendingChanges;
             pendingChanges = 0;
         }
-        for (LongConsumer listener : LISTENERS) {
+        if (changes == 0L) return;
+        for (Listener listener : LISTENERS) {
+            if (listener.isDead()) {
+                LISTENERS.remove(listener);
+                continue;
+            }
+            if ((changes & listener.mask) == 0L) continue;
             try {
-                listener.accept(changes);
+                listener.callback.run();
             } catch (Throwable error) {
-                Log.w(Entry.Hooks.TAG, "Settings listener failed", error);
+                Log.w(HookScope.TAG, "Settings listener failed", error);
             }
         }
     }
@@ -107,7 +114,7 @@ final class LiveSettings {
         final ContentResolver resolver;
         final int[] slots;
         final String[] keys;
-        final int allKeys;
+        final long allKeys;
         boolean registered;
 
         Binding(String packageName, ContentResolver resolver, Handler handler, int[] slots) {
@@ -116,14 +123,13 @@ final class LiveSettings {
             this.resolver = resolver;
             this.slots = slots;
             keys = new String[slots.length];
-            allKeys = (1 << slots.length) - 1;
+            allKeys = slots.length >= 64 ? -1L : (1L << slots.length) - 1L;
             for (int index = 0; index < slots.length; index++) {
                 keys[index] = Entry.State.cfg(Entry.State.key(slots[index]));
             }
         }
 
         void register() {
-            if (registered) return;
             try {
                 for (String key : keys) {
                     resolver.registerContentObserver(Settings.Global.getUriFor(key), false, this);
@@ -131,7 +137,7 @@ final class LiveSettings {
                 registered = true;
             } catch (RuntimeException error) {
                 unregister();
-                Log.w(Entry.Hooks.TAG, "Settings observer unavailable: " + packageName, error);
+                Log.w(HookScope.TAG, "Settings observer unavailable: " + packageName, error);
             }
         }
 
@@ -140,7 +146,7 @@ final class LiveSettings {
             try {
                 resolver.unregisterContentObserver(this);
             } catch (RuntimeException error) {
-                Log.w(Entry.Hooks.TAG, "Cannot unregister observer: " + packageName, error);
+                Log.w(HookScope.TAG, "Cannot unregister observer: " + packageName, error);
             }
         }
 
@@ -153,7 +159,7 @@ final class LiveSettings {
         }
 
         @Override public void onChange(boolean selfChange, Collection<Uri> uris, int flags) {
-            int changedKeys = 0;
+            long changedKeys = 0L;
             for (Uri uri : uris) {
                 changedKeys |= changedIndex(uri);
                 if (changedKeys == allKeys) break;
@@ -161,24 +167,24 @@ final class LiveSettings {
             synchronized (LOCK) { refresh(changedKeys); }
         }
 
-        private int changedIndex(Uri uri) {
+        private long changedIndex(Uri uri) {
             String key = uri == null ? null : uri.getLastPathSegment();
             if (key == null || !key.startsWith(Entry.State.P)) return allKeys;
             for (int index = 0; index < keys.length; index++) {
-                if (keys[index].equals(key)) return 1 << index;
+                if (keys[index].equals(key)) return 1L << index;
             }
-            return 0;
+            return 0L;
         }
 
-        void refresh(int unread) {
-            if (active != this || unread == 0) return;
+        void refresh(long unread) {
+            if (active != this || unread == 0L) return;
             Snapshot before = current;
             long flags = before.flags;
             String[] texts = before.texts;
             int blurPercent = before.blurPercent;
             long changes = 0;
-            for (; unread != 0; unread &= unread - 1) {
-                int index = Integer.numberOfTrailingZeros(unread);
+            for (; unread != 0L; unread &= unread - 1L) {
+                int index = Long.numberOfTrailingZeros(unread);
                 try {
                     int slot = slots[index];
                     if (slot == Entry.State.CC_BLUR) {
@@ -197,7 +203,7 @@ final class LiveSettings {
                         else flags &= ~mask;
                     }
                 } catch (RuntimeException error) {
-                    Log.w(Entry.Hooks.TAG, "Setting read failed: " + keys[index], error);
+                    Log.w(HookScope.TAG, "Setting read failed: " + keys[index], error);
                 }
             }
             changes |= before.flags ^ flags;

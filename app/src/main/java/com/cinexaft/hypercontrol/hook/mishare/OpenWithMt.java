@@ -5,19 +5,20 @@ import android.content.Intent;
 import android.net.Uri;
 import android.util.Log;
 
-import com.cinexaft.hypercontrol.base.Entry.Hooks;
+import com.cinexaft.hypercontrol.base.DexCache;
+import com.cinexaft.hypercontrol.base.DexScanner;
+import com.cinexaft.hypercontrol.base.HookScope;
 import com.cinexaft.hypercontrol.base.Entry.State;
 
-import org.luckypray.dexkit.DexKitBridge;
-import org.luckypray.dexkit.query.matchers.MethodMatcher;
-
-import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 import static com.cinexaft.hypercontrol.hook.mishare.MiShareHooks.*;
 
 final class OpenWithMt {
+    static final String VIEWER_KEY = "mishare.viewer.v4";
+    static final String INTENT_KEY = "mishare.intent.v4";
+    private static final String FILES = "[Lcom/miui/mishare/file/FileInfo;";
     private static final String APK = "application/vnd.android.package-archive";
     private static final String MT = "bin.mt.plus";
     private final Method getContentUri;
@@ -30,17 +31,21 @@ final class OpenWithMt {
         path = field(info, "path");
     }
 
-    static void install(ClassLoader loader, DexKitBridge bridge) throws ReflectiveOperationException {
-        Class<?> info = loader.loadClass("com.miui.mishare.file.FileInfo");
-        Class<?> files = Array.newInstance(info, 0).getClass();
-        OpenWithMt viewer = new OpenWithMt(info);
+    private static Field field(Class<?> owner, String name) throws NoSuchFieldException {
+        Field field = owner.getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
+    }
+
+    static void install(DexCache dex) throws ReflectiveOperationException {
+        OpenWithMt viewer = new OpenWithMt(dex.loader.loadClass("com.miui.mishare.file.FileInfo"));
 
         // Lyra can jump straight to the directory, discarding FileInfo before the intent builder.
-        for (Method method : methods(loader, bridge, new MethodMatcher()
-                .addEqString("jump to view").returnType(void.class))) {
-            if (!Context.class.isAssignableFrom(method.getDeclaringClass())
-                    || method.getParameterCount() == 0 || method.getParameterTypes()[0] != files) continue;
-            if (Hooks.install(method, chain -> {
+        var viewers = dex.methods(VIEWER_KEY, new DexScanner.MethodQuery().excludeSystemPackages()
+                .requireStrings("jump to view").returnType("V").paramPrefix(FILES));
+        for (Method method : viewers) {
+            if (!Context.class.isAssignableFrom(method.getDeclaringClass())) continue;
+            hook(VIEWER_KEY, method, chain -> {
                 Context ctx = (Context) chain.getThisObject();
                 Intent intent = viewer.select(ctx, chain.getArg(0));
                 if (intent != null) {
@@ -52,21 +57,21 @@ final class OpenWithMt {
                     }
                 }
                 return chain.proceed();
-            }, TAG)) Log.i(TAG, "Notification viewer: " + method);
+            });
         }
 
         // Other notification and dialog paths request an Intent instead of launching it here.
+        var builders = dex.methods(INTENT_KEY, new DexScanner.MethodQuery().excludeSystemPackages()
+                .returnType("Landroid/content/Intent;")
+                .paramPrefix("Landroid/content/Context;", FILES, "Lcom/miui/mishare/tap/TapRecvData;"));
         Method builder = null;
-        for (Method method : methods(loader, bridge, new MethodMatcher().returnType(Intent.class))) {
-            Class<?>[] args = method.getParameterTypes();
-            if (args.length < 3 || args[0] != Context.class || args[1] != files
-                    || !args[2].getName().equals("com.miui.mishare.tap.TapRecvData")) continue;
-            if (builder == null || args.length > builder.getParameterCount()) builder = method;
+        for (Method method : builders) {
+            if (builder == null || method.getParameterCount() > builder.getParameterCount()) builder = method;
         }
-        if (builder != null && Hooks.install(builder, chain -> {
+        hook(INTENT_KEY, builder, chain -> {
             Intent intent = viewer.select((Context) chain.getArg(0), chain.getArg(1));
             return intent != null ? intent : chain.proceed();
-        }, TAG)) Log.i(TAG, "File intent builder: " + builder);
+        });
     }
 
     private Intent select(Context ctx, Object received) {

@@ -4,7 +4,6 @@ import android.os.Looper
 import android.view.View
 import com.cinexaft.hypercontrol.base.Entry.State
 import com.cinexaft.hypercontrol.base.Entry.Targets
-import io.github.libxposed.api.XposedInterface.ExceptionMode
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
@@ -37,7 +36,7 @@ internal object ControlCenterBatteryHook {
             }
         }
 
-        PluginHookBatch(ExceptionMode.PROTECTIVE).install {
+        PluginHookBatch().install {
             link(callback.pluginMethod("onVisibleChanged", Void.TYPE, Boolean::class.javaPrimitiveType!!)) { chain ->
                 val result = chain.proceed()
                 val host = owner.get(chain.thisObject)

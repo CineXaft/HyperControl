@@ -12,17 +12,15 @@ import android.provider.Settings
 import android.util.Log
 import com.android.settings.core.SubSettingLauncher
 import com.cinexaft.hypercontrol.R
-import com.cinexaft.hypercontrol.base.DebugRoot
+import com.cinexaft.hypercontrol.base.ModuleStrings
+import com.cinexaft.hypercontrol.base.Entry
 import com.cinexaft.hypercontrol.base.Entry.Targets
-import com.cinexaft.hypercontrol.base.WirelessPageHook
-import com.cinexaft.hypercontrol.base.PageBridge
-import android.net.Uri
+import com.cinexaft.hypercontrol.provider.DebugRoot
+import com.cinexaft.hypercontrol.provider.RestartProvider
 
 internal object SystemDebugSettings {
     private const val TAG = "HyperControl.Debug"
-    private const val DEVELOPMENT_PACKAGE = "com.android.settings.development."
     private const val PROVIDER_READY_DELAY_MILLIS = 100L
-    private val restartProviderUri = Uri.parse("content://com.cinexaft.hypercontrol.restart")
 
     class SwitchState(val canChange: Boolean, val checked: Boolean?)
 
@@ -42,13 +40,13 @@ internal object SystemDebugSettings {
 
     fun request(context: Context, enabled: Boolean): String? {
         if (!canDbg(context)) {
-            return PageBridge.Strings.get(context, R.string.hc_debug_restricted)
+            return ModuleStrings.get(context, R.string.hc_debug_restricted)
         }
 
         val arguments = Bundle().apply { putBoolean(DebugRoot.ENABLED, enabled) }
         return try {
             val client = acquireReadyProvider(context)
-                ?: return PageBridge.Strings.get(context, R.string.hc_debug_service_unavailable)
+                ?: return ModuleStrings.get(context, R.string.hc_debug_service_unavailable)
             val reply = client.use {
                 it.call(DebugRoot.METHOD, DebugRoot.USB, arguments)
             }
@@ -57,31 +55,31 @@ internal object SystemDebugSettings {
             when (resultCode) {
                 null -> {
                     Log.w(TAG, "Missing or invalid debug service reply for USB debugging")
-                    PageBridge.Strings.get(context, R.string.hc_debug_service_unavailable)
+                    ModuleStrings.get(context, R.string.hc_debug_service_unavailable)
                 }
                 0 -> null
                 else -> reply.getString("message")?.takeIf(String::isNotBlank)
-                    ?: PageBridge.Strings.get(context, R.string.hc_debug_write_failed)
+                    ?: ModuleStrings.get(context, R.string.hc_debug_write_failed)
             }
         } catch (error: SecurityException) {
             Log.w(TAG, "Debug service denied USB debugging", error)
-            PageBridge.Strings.get(context, R.string.hc_debug_service_denied)
+            ModuleStrings.get(context, R.string.hc_debug_service_denied)
         } catch (error: RemoteException) {
             Log.w(TAG, "Lost debug service reply for USB debugging", error)
-            PageBridge.Strings.get(context, R.string.hc_debug_service_unavailable)
+            ModuleStrings.get(context, R.string.hc_debug_service_unavailable)
         } catch (error: RuntimeException) {
             Log.w(TAG, "Could not receive debug service result for USB debugging", error)
-            PageBridge.Strings.get(context, R.string.hc_debug_service_unavailable)
+            ModuleStrings.get(context, R.string.hc_debug_service_unavailable)
         }
     }
 
     private fun acquireReadyProvider(context: Context): ContentProviderClient? {
         repeat(2) { attempt ->
-            val client = context.contentResolver.acquireContentProviderClient(restartProviderUri)
+            val client = context.contentResolver.acquireContentProviderClient(RestartProvider.URI)
                 ?: return null
             var ready = false
             try {
-                client.getType(restartProviderUri)
+                client.getType(RestartProvider.URI)
                 ready = true
                 return client
             } catch (error: RemoteException) {
@@ -100,12 +98,11 @@ internal object SystemDebugSettings {
             "1" -> true
             else -> null
         }
-
     fun open(context: Context, wireless: Boolean, title: CharSequence) {
         check(canDbg(context)) { "Debugging is restricted for this user" }
         val arguments = Bundle().apply {
             putBoolean(
-                if (wireless) WirelessPageHook.ARGUMENT else WirelessPageHook.USB_ARGUMENT,
+                if (wireless) Entry.DebugPages.ARGUMENT else Entry.DebugPages.USB_ARGUMENT,
                 true
             )
         }
@@ -120,12 +117,9 @@ internal object SystemDebugSettings {
         }
 
         val destination = when {
-            !wireless && isAvailable(WirelessPageHook.USB_DESTINATION) ->
-                WirelessPageHook.USB_DESTINATION
-            wireless && isAvailable(DEVELOPMENT_PACKAGE + "AdbWirelessDebuggingFragment") ->
-                DEVELOPMENT_PACKAGE + "AdbWirelessDebuggingFragment"
-            wireless && isAvailable(DEVELOPMENT_PACKAGE + "WirelessDebuggingFragment") ->
-                DEVELOPMENT_PACKAGE + "WirelessDebuggingFragment"
+            !wireless && isAvailable(Entry.DebugPages.USB_DESTINATION) -> Entry.DebugPages.USB_DESTINATION
+            wireless && isAvailable(Entry.DebugPages.ADB_WIRELESS) -> Entry.DebugPages.ADB_WIRELESS
+            wireless && isAvailable(Entry.DebugPages.WIRELESS) -> Entry.DebugPages.WIRELESS
             else -> throw ActivityNotFoundException("Native debugging fragment not found")
         }
 

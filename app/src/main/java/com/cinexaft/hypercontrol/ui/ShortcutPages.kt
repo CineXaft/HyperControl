@@ -3,12 +3,11 @@ package com.cinexaft.hypercontrol.ui
 import android.content.Intent
 import com.android.settingslib.miuisettings.preference.Preference
 import com.cinexaft.hypercontrol.R
+import com.cinexaft.hypercontrol.base.ModuleStrings
 import com.cinexaft.hypercontrol.base.Entry.Targets.DOWNLOADS
 import com.cinexaft.hypercontrol.base.Entry.Targets.SECURITY
 import com.cinexaft.hypercontrol.base.Entry.Targets.SETTINGS
 import com.cinexaft.hypercontrol.base.Entry.Targets.SYSTEM_UI
-import com.cinexaft.hypercontrol.base.NativeScreen.Page
-import com.cinexaft.hypercontrol.base.PageBridge.Strings
 
 object ShortcutPages {
     private const val MARKET = "com.xiaomi.market"
@@ -61,11 +60,11 @@ object ShortcutPages {
 
     @JvmStatic
     fun ads(page: Page) = with(page) {
-        group(Strings.appLabel(context, SECURITY))
+        group(ModuleStrings.appLabel(context, SECURITY))
         activity(R.string.shortcut_recommendation_ads, SECURITY, "com.miui.securityscan.ui.settings.SettingsPrivacyActivity")
         activity(R.string.shortcut_app_ads, SECURITY, "com.miui.appmanager.AppManagerSettings")
 
-        group(Strings.appLabel(context, MARKET))
+        group(R.string.shortcut_app_store)
         activity(R.string.shortcut_rewards_ads, MARKET,
             "$MARKET.business_ui.settings.function.FunctionSettingsFragmentActivity")
         activity(R.string.shortcut_service_ads, MARKET,

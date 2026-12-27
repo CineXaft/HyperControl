@@ -3,7 +3,6 @@ package com.cinexaft.hypercontrol.hook.systemui
 import android.content.Context
 import android.util.Log
 import com.cinexaft.hypercontrol.base.Entry.State
-import io.github.libxposed.api.XposedInterface.ExceptionMode
 
 internal object ShadeTailHook {
     const val TAIL = 43
@@ -25,7 +24,7 @@ internal object ShadeTailHook {
 
         // HyperOS reads lowEndAnim.$$delegate_0 directly. Keep the original flow live
         // so disabling the option restores the latest system decision, not a snapshot.
-        PluginHookBatch(ExceptionMode.PROTECTIVE).install {
+        PluginHookBatch().install {
             link(constructor) { chain ->
                 chain.proceed().also {
                     val owner = checkNotNull(chain.thisObject)

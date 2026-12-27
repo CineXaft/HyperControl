@@ -24,6 +24,7 @@
     <string name="shortcut_spaceship">宇宙飞船</string>
     <string name="shortcut_recommendation_ads">推荐广告</string>
     <string name="shortcut_app_ads">应用广告</string>
+    <string name="shortcut_app_store">应用商店</string>
     <string name="shortcut_rewards_ads">福利广告</string>
     <string name="shortcut_service_ads">服务广告</string>
     <string name="shortcut_notification_ads">通知广告</string>

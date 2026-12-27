@@ -2,8 +2,6 @@ package com.cinexaft.hypercontrol.ui
 
 import android.content.ContentResolver
 import android.database.ContentObserver
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
@@ -11,16 +9,13 @@ import androidx.preference.Preference
 import androidx.preference.PreferenceScreen
 import com.android.settingslib.miuisettings.preference.SwitchPreference
 import com.cinexaft.hypercontrol.R
-import com.cinexaft.hypercontrol.base.NativeScreen.Page
-import com.cinexaft.hypercontrol.base.PageBridge
+import com.cinexaft.hypercontrol.base.ModuleStrings
 import com.cinexaft.hypercontrol.ui.SystemDebugSettings.SwitchState
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 
 internal class DebugPage(screen: PreferenceScreen) {
     private val context = screen.context.applicationContext
     private val contentResolver: ContentResolver = context.contentResolver
-    private val moduleResources = PageBridge.Strings.resources(screen.context)
+    private val moduleResources = ModuleStrings.resources(screen.context)
     private val usbPreference = requireNotNull(screen.findPreference<SwitchPreference>(USB_KEY))
     private val wirelessPreference = requireNotNull(screen.findPreference<Preference>(WIRELESS_KEY))
     private val usbDefaultPreference = requireNotNull(screen.findPreference<Preference>(USB_DEFAULT_KEY))
@@ -34,7 +29,7 @@ internal class DebugPage(screen: PreferenceScreen) {
     private var visitId = 0L
 
     private val retryRefresh = Runnable { refresh(allowRetry = false) }
-    private val contentObserver = object : ContentObserver(mainHandler) {
+    private val contentObserver = object : ContentObserver(UiExecutor.main) {
         override fun onChange(selfChange: Boolean) {
             refresh()
         }
@@ -81,7 +76,7 @@ internal class DebugPage(screen: PreferenceScreen) {
         if (!isVisible) return
         isVisible = false
         visitId++
-        mainHandler.removeCallbacks(retryRefresh)
+        UiExecutor.main.removeCallbacks(retryRefresh)
         unregisterObserver()
     }
 
@@ -123,7 +118,7 @@ internal class DebugPage(screen: PreferenceScreen) {
 
     private fun refresh(allowRetry: Boolean = true) {
         if (!isVisible) return
-        mainHandler.removeCallbacks(retryRefresh)
+        UiExecutor.main.removeCallbacks(retryRefresh)
         if (isReading || isWriting) {
             refreshPending = true
             return
@@ -132,14 +127,14 @@ internal class DebugPage(screen: PreferenceScreen) {
         refreshPending = false
         isReading = true
         val requestedVisit = visitId
-        debugWorker.execute {
+        UiExecutor.runAsync {
             val state = SystemDebugSettings.read(context)
-            mainHandler.post {
+            UiExecutor.runUi {
                 isReading = false
-                if (!isVisible || isWriting) return@post
+                if (!isVisible || isWriting) return@runUi
                 if (requestedVisit != visitId) {
                     refresh()
-                    return@post
+                    return@runUi
                 }
                 render(state)
                 if (refreshPending) {
@@ -153,25 +148,25 @@ internal class DebugPage(screen: PreferenceScreen) {
 
     private fun retryUnknownState(state: SwitchState) {
         if (state.canChange && state.checked == null) {
-            mainHandler.postDelayed(retryRefresh, RETRY_DELAY_MILLIS)
+            UiExecutor.main.postDelayed(retryRefresh, RETRY_DELAY_MILLIS)
         }
     }
 
     private fun requestUsbChange(enabled: Boolean): Boolean {
         if (!isVisible || !usbPreference.isEnabled || isWriting) return false
 
-        mainHandler.removeCallbacks(retryRefresh)
+        UiExecutor.main.removeCallbacks(retryRefresh)
         isWriting = true
         val requestedVisit = visitId
-        debugWorker.execute {
+        UiExecutor.runAsync {
             val failure = SystemDebugSettings.request(context, enabled)
             val state = SystemDebugSettings.read(context)
-            mainHandler.post {
+            UiExecutor.runUi {
                 isWriting = false
-                if (!isVisible) return@post
+                if (!isVisible) return@runUi
                 if (requestedVisit != visitId) {
                     refresh()
-                    return@post
+                    return@runUi
                 }
 
                 render(state)
@@ -200,7 +195,7 @@ internal class DebugPage(screen: PreferenceScreen) {
     }
 
     private fun text(resourceId: Int): String =
-        PageBridge.Strings.get(moduleResources, resourceId)
+        ModuleStrings.get(moduleResources, resourceId)
 
     private fun showMessage(message: CharSequence) {
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
@@ -212,11 +207,6 @@ internal class DebugPage(screen: PreferenceScreen) {
         private const val WIRELESS_KEY = "hc.debug.wireless"
         private const val USB_DEFAULT_KEY = "hc.debug.usb_default"
         private const val RETRY_DELAY_MILLIS = 350L
-
-        private val mainHandler = Handler(Looper.getMainLooper())
-        private val debugWorker: ExecutorService = Executors.newSingleThreadExecutor { task ->
-            Thread(task, "HyperControlDebug-usb")
-        }
 
         fun create(page: Page) {
             page.group(null)

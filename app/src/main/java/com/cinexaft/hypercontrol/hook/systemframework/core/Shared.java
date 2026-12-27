@@ -2,6 +2,8 @@ package com.cinexaft.hypercontrol.hook.systemframework.core;
 public final class Shared{
 @SuppressWarnings("unchecked")private static<T extends Throwable>void rethrow(Throwable t)throws T{throw(T)t;}
 private static boolean po,pl,pd;
+private static volatile boolean modified;
+static boolean isModified(){return modified;}
 private static boolean c(Object ob,Object o){ThreadLocal<Boolean>prev=Engine.origin;var sa=prev.get();prev.set(Boolean.TRUE);
 Engine.guarding.incrementAndGet();try{return((Boolean)R.call(ob,"checkCapability",new Object[]{o,0})).booleanValue();}finally{
  Engine.guarding.decrementAndGet();if(sa==null)prev.remove();else prev.set(sa);}}
@@ -14,7 +16,7 @@ public static synchronized void policy(){try{var cl=Engine.loader;if(cl!=null){
  int i=R.getF(java.lang.reflect.Field.class,"offset").getInt(fld);if(i<=0){
   throw new IllegalStateException("unsupported Field.offset; not guessing a native memory offset");}
  R.call(R.getF(Class.forName("sun.misc.Unsafe"),"theUnsafe").get(null),"putBoolean",new Object[]{clc,Long.valueOf(i),Boolean.valueOf(z2)});}
- if(fld.getBoolean(null)!=z2){throw new IllegalStateException("shared UID policy write did not stick");}pd=false;}if(!pd){
+ if(fld.getBoolean(null)!=z2){throw new IllegalStateException("shared UID policy write did not stick");}modified=(z2!=po);pd=false;}if(!pd){
  var r=Engine.deopt("com.android.server.pm.ReconcilePackageUtils","reconcilePackages");
  var cj=Engine.deopt("com.android.server.pm.PackageManagerServiceUtils","canJoinSharedUserId");pd=r&&cj;
  if(!pd)Audit.note("POLICY caller deoptimization incomplete; reboot required");}Audit.note("POLICY ALLOW_NON_PRELOADS_SYSTEM_SHAREDUIDS="+z2

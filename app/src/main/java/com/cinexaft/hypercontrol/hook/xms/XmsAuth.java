@@ -1,22 +1,94 @@
 package com.cinexaft.hypercontrol.hook.xms;
+
+import android.content.Context;
 import android.os.Bundle;
 import android.util.Log;
-import com.cinexaft.hypercontrol.base.SettingsHook.Reflect;
+
+import com.cinexaft.hypercontrol.base.DexCache;
+import com.cinexaft.hypercontrol.base.DexScanner;
+import com.cinexaft.hypercontrol.base.Entry.State;
+import com.cinexaft.hypercontrol.base.HookScope;
+
 import java.lang.reflect.Method;
-import org.luckypray.dexkit.DexKitBridge;
-import org.luckypray.dexkit.result.ClassData;
-import com.cinexaft.hypercontrol.base.Entry.*;
-public final class XmsAuth{private static final String T="HyperControl.XMS",S="Auth is successful",B=Bundle.class.getName();
-private static boolean ok;
-private XmsAuth(){}
-public static synchronized void install(ClassLoader l){if(ok)return;try{com.cinexaft.hypercontrol.base.Entry.loadDK();
- try(DexKitBridge d=DexKitBridge.create(l,false)){for(ClassData s:d.findClass(new org.luckypray.dexkit.query.FindClass()
- .matcher(new org.luckypray.dexkit.query.matchers.ClassMatcher().usingStrings(S)))){var su=find(s,l,0);var f=find(s,l,1);
- if(su==null||f==null)continue;if(!Hooks.install(f,c->{if(!State.enb(13))return c.proceed();var e=c.getArg(0);
- if(e==null||e instanceof Bundle||e instanceof CharSequence){return c.proceed();}try{return su.invoke(c.getThisObject());
- }catch(ReflectiveOperationException ewbs){Reflect.log(ewbs);return c.proceed();}}))continue;ok=true;
- Log.i(T,"focus-auth result hook installed: "+f);return;}Log.w(T,"auth session not found; feature inactive");}}catch(Throwable e){
- Reflect.log(e);}}
-private static Method find(ClassData o,ClassLoader l,int pc)throws ReflectiveOperationException{Method fo=null;
-for(org.luckypray.dexkit.result.MethodData data:o.getMethods()){if(!B.equals(data.getReturnTypeName())
- ||data.getParamTypes().size()!=pc)continue;if(fo!=null)return null;fo=data.getMethodInstance(l);}return fo;}}
+import java.util.Collections;
+import java.util.List;
+
+/** Focus-notification auth bypass inside Xiaomi XMSF. */
+public final class XmsAuth {
+    private static final String TAG = "HyperControl.XMS";
+    private static final String CACHE_KEY = "xms.auth.v1";
+    private static final String SUCCESS_ANCHOR = "Auth is successful";
+    private static final String BUNDLE_DESC = "Landroid/os/Bundle;";
+    private static volatile boolean installed;
+
+    private XmsAuth() {}
+
+    public static synchronized void install(Context context, ClassLoader loader) {
+        if (installed) return;
+        var info = context.getApplicationInfo();
+        try (DexCache cache = new DexCache(info, loader, false)) {
+            DexCache.Result cached = cache.peek(CACHE_KEY);
+            if (cached != null) {
+                apply(cached.methods);
+                return;
+            }
+        }
+        HookScope.background("HC-XmsDex", TAG, "Focus auth", () -> {
+            List<Method> pair;
+            try (DexCache cache = new DexCache(info, loader, false)) {
+                pair = cache.methods(CACHE_KEY, false, scanner -> findPair(scanner, cache));
+            }
+            apply(pair);
+        });
+    }
+
+    private static DexCache.Result findPair(DexScanner scanner, DexCache cache) {
+        for (String classDesc : scanner.findClassesUsingString(SUCCESS_ANCHOR)) {
+            List<DexScanner.MethodSpec> methods = scanner.classMethods(classDesc);
+            DexScanner.MethodSpec successSpec = uniqueBundleMethod(methods, 0);
+            DexScanner.MethodSpec failSpec = uniqueBundleMethod(methods, 1);
+            if (successSpec == null || failSpec == null) continue;
+            Method success = cache.optionalMethod(successSpec);
+            Method fail = cache.optionalMethod(failSpec);
+            if (success != null && fail != null) {
+                return new DexCache.Result(Collections.emptyList(), List.of(success, fail), Collections.emptyList());
+            }
+        }
+        return DexCache.Result.EMPTY;
+    }
+
+    private static DexScanner.MethodSpec uniqueBundleMethod(List<DexScanner.MethodSpec> methods, int paramCount) {
+        DexScanner.MethodSpec match = null;
+        for (DexScanner.MethodSpec spec : methods) {
+            if (!BUNDLE_DESC.equals(spec.returnTypeDescriptor()) || spec.paramCount() != paramCount) continue;
+            if (match != null) return null;
+            match = spec;
+        }
+        return match;
+    }
+
+    private static synchronized void apply(List<Method> pair) {
+        if (installed) return;
+        if (pair == null || pair.size() != 2) {
+            Log.w(TAG, "auth session not found; feature inactive");
+            return;
+        }
+        Method success = pair.get(0);
+        Method fail = pair.get(1);
+        if (!HookScope.install(fail, chain -> {
+            if (!State.enb(13)) return chain.proceed();
+            Object arg = chain.getArg(0);
+            if (arg == null || arg instanceof Bundle || arg instanceof CharSequence) {
+                return chain.proceed();
+            }
+            try {
+                return success.invoke(chain.getThisObject());
+            } catch (ReflectiveOperationException error) {
+                HookScope.log(error);
+                return chain.proceed();
+            }
+        }, TAG)) return;
+        installed = true;
+        Log.i(TAG, "focus-auth result hook installed: " + fail);
+    }
+}

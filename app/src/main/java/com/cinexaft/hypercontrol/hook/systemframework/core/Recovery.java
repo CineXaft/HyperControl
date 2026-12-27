@@ -3,10 +3,10 @@ import android.content.pm.*;
 import java.lang.reflect.*;
 import java.security.cert.Certificate;
 import java.util.List;
-import io.github.libxposed.api.XposedInterface.*;
+import com.cinexaft.hypercontrol.base.HookScope.Chain;
 public final class Recovery{
 public static void bytes(Chain c,Object[]oa)throws IllegalAccessException,NoSuchMethodException,InstantiationException,ClassNotFoundException,InvocationTargetException{
-List l;if(Config.enb(5)){return;}Constructor<?>dc=Class.forName("sun.security.pkcs.PKCS7").getDeclaredConstructor(byte[].class);
+List l;Constructor<?>dc=Class.forName("sun.security.pkcs.PKCS7").getDeclaredConstructor(byte[].class);
 dc.setAccessible(true);var oni=dc.newInstance(c.getArg(0));Object[]o=(Object[])R.noArgs(oni,"getSignerInfos");
 if(o==null||o.length==0||(l=(List)R.call(o[0],"getCertificateChain",new Object[]{oni}))==null||l.isEmpty()){return;}
 oa[0]=(Certificate[])l.toArray(new Certificate[l.size()]);oa[1]=null;Audit.hit(1,"PKCS7 certificate chain recovered (typed Certificate[])");}

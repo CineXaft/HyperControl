@@ -2,46 +2,50 @@ package com.cinexaft.hypercontrol.hook.systemui
 
 import android.view.View
 import com.cinexaft.hypercontrol.base.Entry.State
-import io.github.libxposed.api.XposedInterface.ExceptionMode
-import java.util.WeakHashMap
+import java.lang.reflect.Method
 
 /** Use the shade's springs on the plugin's own properties, not a second View animator. */
 internal class ControlCenterShadeMotion {
     companion object {
         const val SLOT = 44
+        private const val TAG_SHADE_ENTER = 0x48430004
         private const val PANEL = "$PLUGIN_NAMESPACE.controlcenter.panel.main.recyclerview"
         private const val ANIM = "miuix.animation"
         private const val EXPAND = "$PLUGIN_NAMESPACE.controlcenter.windowview.ControlCenterExpandController"
+        // The two options are independent. Only SIMPLE without SHADE uses the low-end renderer.
+        private const val SIMPLE = 1
+        private const val SHADE = 2
     }
 
-    private enum class Mode { NATIVE, LOW, SHADE, SIMPLE_SHADE }
-    private var active: Mode? = null
+    private var active: Int? = null
+    @Volatile private var hasEntering = false
+    @Volatile private var tokenSimple = Any()
+    @Volatile private var tokenFull = Any()
+    private fun selection() = (if (State.enb(SLOT)) SHADE else 0) or
+        (if (State.enb(ShadeTailHook.TAIL)) SIMPLE else 0)
 
-    private fun selection(): Mode = when {
-        State.enb(SLOT) -> if (State.enb(ShadeTailHook.TAIL)) Mode.SIMPLE_SHADE else Mode.SHADE
-        State.enb(ShadeTailHook.TAIL) -> Mode.LOW
-        else -> Mode.NATIVE
-    }
+    fun forceLowEnd() = (active ?: selection()) == SIMPLE
 
-    fun forceLowEnd() = (active ?: selection()) == Mode.LOW
+    private fun springMethod(loader: ClassLoader) = loader.loadClass("$ANIM.utils.EaseManager").pluginMethod(
+        "getStyle", loader.loadClass("$ANIM.utils.EaseManager\$EaseStyle"), Integer.TYPE, FloatArray::class.java, static = true
+    )
+
+    private fun Method.spring(damping: Float, response: Float) = invoke(null, -2, floatArrayOf(damping, response))
 
     fun installSpring(loader: ClassLoader) {
         val owner = loader.loadClass(EXPAND)
         val animator = loader.loadClass("${owner.name}\$expansionAnimator\$1")
         val config = loader.loadClass("$ANIM.base.AnimConfig")
+        val style = springMethod(loader)
         val field = animator.pluginField("animConfig", config)
-        val style = loader.loadClass("$ANIM.utils.EaseManager\$EaseStyle")
-        val ease = config.pluginField("ease", style)
+        val ease = config.pluginField("ease", style.returnType)
         // Same spring as NotificationPanelExpansionAnimator. Keep this instance's listeners.
-        val spring = loader.loadClass("$ANIM.utils.EaseManager").pluginMethod(
-            "getStyle", style, Integer.TYPE, FloatArray::class.java, static = true
-        )
-        PluginHookBatch(ExceptionMode.PROTECTIVE).install {
+        PluginHookBatch().install {
             link(animator.getDeclaredConstructor(owner)) { chain ->
                 chain.proceed().also {
                     val cfg = checkNotNull(field.get(chain.thisObject))
                     val original = ease.get(cfg)
-                    val shade = spring.invoke(null, -2, floatArrayOf(.9f, .35f))
+                    val shade = style.spring(.9f, .35f)
                     fun refresh(target: Any) = ease.set(target, if (State.enb(SLOT)) shade else original)
                     cfg.observeSetting(SLOT) { refresh(it) }
                     refresh(cfg)
@@ -61,25 +65,22 @@ internal class ControlCenterShadeMotion {
         val mirror = holder.pluginField("mirrorShowing", bool)
         val row = holder.pluginField("spreadRow", Integer.TYPE)
         val item = holder.getField("itemView")
-        val opacity = holder.pluginField("expandAlpha", float)
-        val shrinkX = holder.pluginField("shrinkX", float)
-        val shrinkY = holder.pluginField("shrinkY", float)
-        val ratio = holder.pluginField("expandScaleRatio", float)
-        val centerX = holder.pluginField("centerX", float)
-        val centerY = holder.pluginField("centerY", float)
-        val fromHeader = holder.pluginField("centerYFromHeader", float)
-        val originX = holder.pluginField("shrinkCenterX", float)
-        val originY = holder.pluginField("shrinkCenterY", float)
+        fun metric(name: String) = holder.pluginField(name, float)
+        val opacity = metric("expandAlpha")
+        val shrink = arrayOf(metric("shrinkX"), metric("shrinkY"))
+        val ratio = metric("expandScaleRatio")
+        val centerX = metric("centerX")
+        val centerY = metric("centerY")
+        val fromHeader = metric("centerYFromHeader")
+        val originX = metric("shrinkCenterX")
+        val originY = metric("shrinkCenterY")
 
+        val style = springMethod(loader)
         val config = loader.loadClass("$ANIM.base.AnimConfig")
         val newConfig = config.getConstructor()
         val property = loader.loadClass("$ANIM.property.FloatProperty")
-        val style = loader.loadClass("$ANIM.utils.EaseManager\$EaseStyle")
-        val spring = loader.loadClass("$ANIM.utils.EaseManager").pluginMethod(
-            "getStyle", style, Integer.TYPE, FloatArray::class.java, static = true
-        )
-        val setEase = config.pluginMethod("setEase", config, style)
-        val special = config.pluginMethod("setSpecial", config, property, style, FloatArray::class.java)
+        val setEase = config.pluginMethod("setEase", config, style.returnType)
+        val special = config.pluginMethod("setSpecial", config, property, style.returnType, FloatArray::class.java)
         val state = loader.loadClass("$ANIM.IStateStyle")
         val getAnim = loader.loadClass("$PANEL.ControlCenterViewHolder").pluginMethod("getAnim", state)
         val to = loader.loadClass("$ANIM.FolmeStyle").pluginMethod("to", state, Array<Any>::class.java)
@@ -89,13 +90,30 @@ internal class ControlCenterShadeMotion {
         val x = prop("SHRINK_X")
         val y = prop("SHRINK_Y")
         val empty = FloatArray(0)
-        fun ease(damping: Float, response: Float) = spring.invoke(null, -2, floatArrayOf(damping, response))
+        val alphaProp = checkNotNull(alpha.get(null))
+        val scaleProp = checkNotNull(size.get(null))
+        val xProp = checkNotNull(x.get(null))
+        val yProp = checkNotNull(y.get(null))
+        // Precompute all 20 (row 0..9 x simple/full) Folme.to() argument arrays once to eliminate
+        // per-tile reflection, AnimConfig construction, boxing and Object[9] allocations on pull-down.
+        val presetArgs = Array<Array<Any>>(20) { idx ->
+            val simple = idx >= 10
+            val t = (idx % 10) / 10f
+            val fade = style.spring(.8f + .1f * t, .4f + .2f * t)
+            val zoom = if (simple) style.spring(.9f + .3f * t, .3f + .05f * t) else fade
+            val move = style.spring(.8f + .15f * t, .35f + .1f * t)
+            val cfg = newConfig.newInstance()
+            setEase.invoke(cfg, fade)
+            special.invoke(cfg, scaleProp, zoom, empty)
+            special.invoke(cfg, xProp, move, empty)
+            special.invoke(cfg, yProp, move, empty)
+            arrayOf(alphaProp, 1f, scaleProp, 1f, xProp, 1f, yProp, 1f, cfg)
+        }
 
         // Only holders entering via the ordinary animated show path get new origins.
         // Attach, mirror previews and the plugin's native low-end renderer bypass it.
-        val entering = WeakHashMap<Any, Boolean>()
         val controller = loader.loadClass(EXPAND)
-        PluginHookBatch(ExceptionMode.PROTECTIVE).install {
+        PluginHookBatch().install {
             // Both renderers keep their own state. Never change renderer mid-gesture.
             link(controller.pluginMethod("onStart", Void.TYPE)) { chain ->
                 active = selection()
@@ -103,63 +121,66 @@ internal class ControlCenterShadeMotion {
             }
             link(controller.pluginMethod("onStop", Void.TYPE)) { chain ->
                 try { chain.proceed() } finally {
-                    entering.clear()
+                    if (hasEntering) {
+                        hasEntering = false
+                        tokenSimple = Any()
+                        tokenFull = Any()
+                    }
                     active = null
                 }
             }
-            link(visible) { chain ->
+            linkGated(visible, SLOT, deopt = false) { chain ->
                 val target = checkNotNull(chain.thisObject)
                 val mode = active ?: selection()
-                if (chain.getArg(1) != true || mode == Mode.NATIVE || mode == Mode.LOW) {
-                    entering.remove(target)
-                    return@link chain.proceed()
+                if (chain.getArg(1) != true || mode and SHADE == 0) {
+                    if (hasEntering) (item.get(target) as? View)?.setTag(TAG_SHADE_ENTER, null)
+                    return@linkGated chain.proceed()
                 }
                 // A reversal or brightness preview must keep the in-flight geometry.
-                if (chain.getArg(0) != true || chain.getArg(2) != false) return@link chain.proceed()
+                if (chain.getArg(0) != true || chain.getArg(2) != false) return@linkGated chain.proceed()
                 // MiuiPanelAnimValueObjectImpl.setIndex / createVisibleAppearConfig.
                 // No corner-distance delay: all tiles on a row share one notification index.
-                val t = row.getInt(target).coerceIn(0, 9) / 10f
-                val simple = mode == Mode.SIMPLE_SHADE
-                val fade = ease(.8f + .1f * t, .4f + .2f * t)
-                val zoom = if (simple) ease(.9f + .3f * t, .3f + .05f * t) else fade
-                val move = ease(.8f + .15f * t, .35f + .1f * t)
-                val cfg = newConfig.newInstance()
-                val scaleProp = size.get(null)
-                val xProp = x.get(null)
-                val yProp = y.get(null)
-                setEase.invoke(cfg, fade)
-                special.invoke(cfg, scaleProp, zoom, empty)
-                special.invoke(cfg, xProp, move, empty)
-                special.invoke(cfg, yProp, move, empty)
+                val clampedRow = row.getInt(target).coerceIn(0, 9)
+                val simple = mode and SIMPLE != 0
+                val args = presetArgs[if (simple) clampedRow + 10 else clampedRow]
                 mirror.setBoolean(target, false)
                 update.invoke(target) // keep the plugin's release and hide eases initialized
                 // The shared renderer leaves shrinkX/Y at 1. Start a fully hidden tile
                 // at the shade origin, but never rewind a partially reversed gesture.
                 if (!simple && opacity.getFloat(target) <= .01f) {
-                    shrinkX.setFloat(target, 0f)
-                    shrinkY.setFloat(target, 0f)
+                    for (axis in shrink) axis.setFloat(target, 0f)
                 }
-                entering[target] = simple
-                to.invoke(getAnim.invoke(target), arrayOf(alpha.get(null), 1f, scaleProp, 1f, xProp, 1f, yProp, 1f, cfg))
+                (item.get(target) as View).setTag(TAG_SHADE_ENTER, if (simple) tokenSimple else tokenFull)
+                hasEntering = true
+                to.invoke(getAnim.invoke(target), args)
                 null
             }
-            link(scale) { chain ->
-                val target = chain.thisObject
-                val simple = entering[target]
-                if (simple == null) return@link chain.proceed()
+            linkGated(scale, SLOT, deopt = false) { chain ->
+                if (!hasEntering) return@linkGated chain.proceed()
+                val target = chain.thisObject ?: return@linkGated chain.proceed()
+                val tag = (item.get(target) as? View)?.getTag(TAG_SHADE_ENTER)
+                val simple = when {
+                    tag === tokenSimple -> true
+                    tag === tokenFull -> false
+                    else -> return@linkGated chain.proceed()
+                }
                 val start = if (simple) .9f else .5f
                 start + (1f - start) * ratio.getFloat(target)
             }
-            link(location) { chain ->
+            linkGated(location, SLOT, deopt = false) { chain ->
                 val result = chain.proceed()
-                val target = chain.thisObject
-                val simple = entering[target]
-                if (simple != null) {
-                    val view = item.get(target) as View
-                    val dx = if (simple) 0f else view.width * (if (view.layoutDirection == View.LAYOUT_DIRECTION_RTL) .25f else -.25f)
-                    originX.setFloat(target, centerX.getFloat(target) + dx)
-                    originY.setFloat(target, centerY.getFloat(target) - if (simple) 0f else fromHeader.getFloat(target))
+                if (!hasEntering) return@linkGated result
+                val target = chain.thisObject ?: return@linkGated result
+                val view = item.get(target) as View
+                val tag = view.getTag(TAG_SHADE_ENTER)
+                val simple = when {
+                    tag === tokenSimple -> true
+                    tag === tokenFull -> false
+                    else -> return@linkGated result
                 }
+                val dx = if (simple) 0f else view.width * (if (view.layoutDirection == View.LAYOUT_DIRECTION_RTL) .25f else -.25f)
+                originX.setFloat(target, centerX.getFloat(target) + dx)
+                originY.setFloat(target, centerY.getFloat(target) - if (simple) 0f else fromHeader.getFloat(target))
                 result
             }
         }

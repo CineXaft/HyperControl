@@ -5,14 +5,12 @@ import android.os.Looper
 import android.util.Log
 import android.view.View
 import android.widget.FrameLayout
-import com.cinexaft.hypercontrol.base.Entry
 import com.cinexaft.hypercontrol.base.Entry.State
+import com.cinexaft.hypercontrol.base.HookScope
+import com.cinexaft.hypercontrol.base.HookScope.Chain
 import com.cinexaft.hypercontrol.hook.systemui.SuperIslandHook.CONTENT
 import com.cinexaft.hypercontrol.hook.systemui.SuperIslandHook.ISLAND
 import com.cinexaft.hypercontrol.hook.systemui.SuperIslandHook.TAG
-import io.github.libxposed.api.XposedInterface.Chain
-import io.github.libxposed.api.XposedInterface.ExceptionMode
-import java.lang.reflect.Method
 
 internal class IslandPullDownHook(loader: ClassLoader, private val fake: Class<*>) {
     private companion object {
@@ -49,13 +47,13 @@ internal class IslandPullDownHook(loader: ClassLoader, private val fake: Class<*
     fun install() {
         check(fake.superclass == base && base.superclass == FrameLayout::class.java)
         for (name in listOf("onTrackingFakeViewUpdate", "updateFVOffsetYWhenMWAnimating")) {
-            Entry.mod.deoptimize(fake.pluginMethod(name, Void.TYPE, FLOAT))
+            HookScope.deoptimize(fake.pluginMethod(name, Void.TYPE, FLOAT))
         }
-        Entry.mod.deoptimize(fake.pluginMethod("access\$onFakeViewTrackingParamsUpdated", Void.TYPE, fake, static = true))
-        Entry.mod.deoptimize(listener.pluginMethod("onUpdate", Void.TYPE, Any::class.java, Collection::class.java))
-        PluginHookBatch(ExceptionMode.PASSTHROUGH).install {
+        HookScope.deoptimize(fake.pluginMethod("access\$onFakeViewTrackingParamsUpdated", Void.TYPE, fake, static = true))
+        HookScope.deoptimize(listener.pluginMethod("onUpdate", Void.TYPE, Any::class.java, Collection::class.java))
+        PluginHookBatch(HookScope.MODE_PASSTHROUGH).install {
             link(fake.pluginMethod("onFakeViewTrackingParamsUpdated", Void.TYPE)) { chain ->
-                if (!ready || !onMain() || !State.enb(STRETCH)) return@link chain.proceed()
+                if (!enabled()) return@link chain.proceed()
                 val previous = frameOwner
                 frameOwner = chain.thisObject as View
                 try {
@@ -64,41 +62,38 @@ internal class IslandPullDownHook(loader: ClassLoader, private val fake: Class<*
                     frameOwner = previous
                 }
             }
-            link(updateTrack) { chain -> onOffset(chain) }
-            link(tracker.pluginMethod("finishTrack", Void.TYPE)) { chain ->
-                if (onMain() && session?.source === chain.thisObject) session?.release(false)
-                chain.proceed()
-            }
-            for (name in RELEASE_METHODS) releaseBefore(fake.pluginMethod(name, Void.TYPE))
-            releaseBefore(fake.pluginMethod("setVisibility", Void.TYPE, INT), visibility = true)
-            releaseBefore(fake.pluginMethod("updateExpandedViewScaleForFreeform", Void.TYPE, FLOAT, BOOLEAN))
+            link(updateTrack, ::onOffset)
+            link(tracker.pluginMethod("finishTrack", Void.TYPE), ::endTrack)
+            for (name in RELEASE_METHODS) releaseBefore(name)
+            releaseBefore("setVisibility", INT, visibility = true)
+            releaseBefore("updateExpandedViewScaleForFreeform", FLOAT, BOOLEAN)
             State.on(STRETCH) { if (!State.enb(STRETCH)) session?.release(true) }
             ready = true
         }
     }
 
+    private fun onMain() = Looper.myLooper() === main.looper
+    private fun enabled() = ready && onMain() && State.enb(STRETCH)
+
+    private fun endTrack(chain: Chain): Any? {
+        if (onMain() && session?.source === chain.thisObject) session?.release(false)
+        return chain.proceed()
+    }
+
     private fun onOffset(chain: Chain): Any? {
-        if (!ready || !onMain() || !State.enb(STRETCH)) return chain.proceed()
+        if (!enabled()) return chain.proceed()
         val source = chain.thisObject ?: return chain.proceed()
         val owner = frameOwner
         frameOwner = null
         if (owner == null || !owner.isAttachedToWindow || owner.visibility != View.VISIBLE
             || contentTracker.get(owner) !== source || !tracked.getBoolean(source)
-        ) {
-            if (session?.source === source) session?.release(false)
-            return chain.proceed()
-        }
+        ) return endTrack(chain)
         val offset = chain.getArg(0) as Float
-        val stretch = try {
-            render(owner, source, offset)
-        } catch (failure: Throwable) {
-            disable(failure)
-            null
-        }
-        if (stretch == null) {
-            if (session?.source === source) session?.release(false)
-            return chain.proceed()
-        }
+        val stretch = runCatching { render(owner, source, offset) }.onFailure {
+            ready = false
+            session?.release(true)
+            Log.w(TAG, "Island stretch disabled", it)
+        }.getOrNull() ?: return endTrack(chain)
         stretch.offset = offset
         return if (offset > 0f) chain.proceed(arrayOf(0f)) else chain.proceed()
     }
@@ -163,24 +158,15 @@ internal class IslandPullDownHook(loader: ClassLoader, private val fake: Class<*
         }
     }
 
-    private fun PluginHookBatch.releaseBefore(method: Method, visibility: Boolean = false) {
-        link(method) { chain ->
+    private fun PluginHookBatch.releaseBefore(name: String, vararg args: Class<*>, visibility: Boolean = false) {
+        link(fake.pluginMethod(name, Void.TYPE, *args)) { chain ->
             if (ready && (!visibility || chain.getArg(0) != View.VISIBLE)) {
                 val owner = chain.thisObject as View
-                val stretch = session
-                if (stretch?.owner === owner) {
+                session?.takeIf { it.owner === owner }?.let { stretch ->
                     if (onMain()) stretch.release(true) else main.post { stretch.release(true) }
                 }
             }
             chain.proceed()
         }
     }
-
-    private fun disable(failure: Throwable) {
-        ready = false
-        session?.release(true)
-        Log.w(TAG, "Island stretch disabled", failure)
-    }
-
-    private fun onMain() = Looper.myLooper() === main.looper
 }

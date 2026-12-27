@@ -1,7 +1,6 @@
 package com.cinexaft.hypercontrol.hook.systemui
 
 import com.cinexaft.hypercontrol.base.Entry.State
-import io.github.libxposed.api.XposedInterface.ExceptionMode
 
 /** The plugin chooses its panel animation independently of SystemUI's shade flow. */
 internal object ControlCenterTailHook {
@@ -15,7 +14,7 @@ internal object ControlCenterTailHook {
             rowsInstalled = true
         }
         installFeature("notification-style expansion spring") { motion.installSpring(loader) }
-        PluginHookBatch(ExceptionMode.PROTECTIVE).install {
+        PluginHookBatch().install {
             link(lowEnd) { chain ->
                 // The shared low-end renderer bypasses individual rows. With both options
                 // enabled the rows supply the shade's simplified effect themselves.
